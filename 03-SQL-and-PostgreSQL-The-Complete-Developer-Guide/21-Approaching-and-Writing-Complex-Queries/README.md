@@ -290,3 +290,142 @@ Check the Prisma docs for your version.
 > ⚠️ **Warning:** `= (subquery)` breaks if the inner query ever returns two rows. Prefer `IN` when uniqueness isn't guaranteed.
 
 > 🏆 **Golden Rule:** **Follow the foreign key.** The user's id lives in `posts.user_id`, so filter on it directly when you have the id, and join when you only have the name.
+
+
+
+
+
+## ❤️ 139. Likes Per User
+
+**What it does:** Counts likes **per user** in two directions: likes a user **gave**, and likes a user **received** on their posts.
+**Why it is used:** "Most active users" and "most liked users" are classic summary questions, and they use different joins.
+**When to use it:** Leaderboards, profile stats, and spotting your most engaged users.
+
+**Analogy:** Two different scoreboards. One counts **how many times you cheered**, and the other counts **how many times you were cheered**.
+
+**Data:** the seed from topic 135 (17 likes in total: 14 on posts and 3 on comments).
+
+### Likes given by each user
+```sql
+SELECT u.username, COUNT(l.id) AS likes_given
+FROM users AS u
+LEFT JOIN likes AS l ON l.user_id = u.id
+GROUP BY u.id
+ORDER BY likes_given DESC, u.username;
+```
+**Output:**
+```
+ username  | likes_given
+-----------+-------------
+ alyson14  |           3
+ gwen20    |           3
+ monahan93 |           2
+ rosalia64 |           2
+ si93onis  |           2
+ 99stroman |           1
+ joany77   |           1
+ kyle_h    |           1
+ mara_t    |           1
+ pferrer   |           1
+(10 rows)
+```
+The numbers add up to **17**, every like in the table.
+
+### Split by what was liked
+```sql
+SELECT u.id, u.username,
+       COUNT(l.post_id) AS on_posts,
+       COUNT(l.comment_id) AS on_comments
+FROM users AS u
+LEFT JOIN likes AS l ON l.user_id = u.id
+GROUP BY u.id
+ORDER BY u.id;
+```
+**Output:**
+```
+ id | username  | on_posts | on_comments
+----+-----------+----------+-------------
+  1 | monahan93 |        1 |           1
+  2 | pferrer   |        1 |           0
+  3 | si93onis  |        1 |           1
+  4 | 99stroman |        1 |           0
+  5 | alyson14  |        3 |           0
+  6 | gwen20    |        2 |           1
+  7 | rosalia64 |        2 |           0
+  8 | joany77   |        1 |           0
+  9 | kyle_h    |        1 |           0
+ 10 | mara_t    |        1 |           0
+(10 rows)
+```
+`COUNT(column)` skips `NULL`s, and each like has exactly one of `post_id` and `comment_id` filled (topic 132). The columns add up to **14** and **3**.
+
+### Only the heavy likers (`HAVING`)
+```sql
+SELECT u.username, COUNT(l.id) AS likes_given
+FROM users AS u
+JOIN likes AS l ON l.user_id = u.id
+GROUP BY u.id
+HAVING COUNT(l.id) > 2
+ORDER BY u.username;
+```
+**Output:**
+```
+ username | likes_given
+----------+-------------
+ alyson14 |           3
+ gwen20   |           3
+(2 rows)
+```
+
+### Likes **received** on each user's posts
+```sql
+SELECT u.username, COUNT(l.id) AS likes_received
+FROM users AS u
+LEFT JOIN posts AS p ON p.user_id = u.id
+LEFT JOIN likes AS l ON l.post_id = p.id
+GROUP BY u.id
+ORDER BY likes_received DESC, u.username;
+```
+**Output:**
+```
+ username  | likes_received
+-----------+----------------
+ alyson14  |              6
+ monahan93 |              6
+ pferrer   |              2
+ 99stroman |              0
+ gwen20    |              0
+ joany77   |              0
+ kyle_h    |              0
+ mara_t    |              0
+ rosalia64 |              0
+ si93onis  |              0
+(10 rows)
+```
+This counts likes on **posts** only, and the total is **14**. Likes on comments are a separate count. Two `LEFT JOIN`s keep users with no posts or no likes (topic 48).
+
+### The `COUNT(*)` trap
+```sql
+SELECT u.username, COUNT(*) AS likes_received
+FROM users AS u
+LEFT JOIN posts AS p ON p.user_id = u.id
+LEFT JOIN likes AS l ON l.post_id = p.id
+GROUP BY u.id
+ORDER BY likes_received DESC, u.username;
+```
+`COUNT(*)` counts the **empty joined row** too, so users with no likes show `1` instead of `0` (topic 53). `COUNT(l.id)` is the correct one.
+
+### Given vs received
+| | Likes **given** | Likes **received** |
+|---|---|---|
+| **Start from** | `users` joined to `likes` on `l.user_id` | `users`, then `posts`, then `likes` on `l.post_id` |
+| **Number of joins** | 1 | 2 |
+| **Counts** | All likes by that user | Likes on that user's posts |
+
+> ⚠️ **Warning:** **Count a column from the last table** (`COUNT(l.id)`), not `COUNT(*)`, after a `LEFT JOIN`.
+
+> ⚠️ **Warning:** "Likes per user" is **ambiguous**. Decide whether you mean given or received, and whether comment likes count.
+
+> ⚠️ **Warning:** Don't join `posts` **and** `comments` to the same user in one query, because the rows multiply. Aggregate each side first (topic 71).
+
+> 🏆 **Golden Rule:** **Start from `users`, `LEFT JOIN` toward the thing you're counting, `COUNT` a column from the far table, and check that your totals match the table's total.**
