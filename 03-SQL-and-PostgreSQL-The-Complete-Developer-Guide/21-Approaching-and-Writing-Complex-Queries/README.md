@@ -177,3 +177,116 @@ Users 2, 3, 5, 6, and 7 have commented. User 7 is the highest.
 > ⚠️ **Warning:** **Never get the next id with `MAX(id) + 1`.** Two people can read the same maximum at the same moment. Let `SERIAL` generate ids and use `RETURNING id` (topic 26).
 
 > 🏆 **Golden Rule:** **Want the number? `MAX`. Want the row? `ORDER BY ... DESC LIMIT n`.**
+
+
+
+
+## 🖼️ 138. Posts by a Particular User
+
+**What it does:** Lists the posts written by **one user**, found by **username** (with a join) or by **id** (directly), and shows the "posts per user" summary.
+**Why it is used:** A profile page is exactly this query: "show me everything this person posted."
+**When to use it:** Any time you know the user and want their rows from a child table.
+
+**Analogy:** Asking the librarian for **every book by one author**. First find the author, then follow the author's number to the books.
+
+**Data:** the seed from topic 135.
+
+### By username, with a join
+```sql
+SELECT p.id, p.url, p.caption
+FROM posts AS p
+JOIN users AS u ON u.id = p.user_id
+WHERE u.username = 'alyson14'
+ORDER BY p.id;
+```
+**Output:**
+```
+ id |       url       | caption
+----+-----------------+-----------
+  4 | http://four.jpg | Beach day
+  5 | http://five.jpg | Coffee
+  6 | http://six.jpg  | Hike
+(3 rows)
+```
+`JOIN users ON users.id = posts.user_id` follows the foreign key (topic 37), and `WHERE` filters the joined rows (topic 47).
+
+### By username, with a subquery
+```sql
+SELECT id, url, caption
+FROM posts
+WHERE user_id = (SELECT id FROM users WHERE username = 'alyson14')
+ORDER BY id;
+```
+**Output:** the same three rows. This works because `username` is `UNIQUE`, so the inner query returns **at most one** row (topic 72).
+
+### By id (the fastest)
+If you already have the id, skip the join:
+```sql
+SELECT id, url, caption FROM posts WHERE user_id = 5 ORDER BY id;
+```
+The `posts_user_id_idx` index from topic 130 makes this lookup fast.
+
+### A user with no posts
+```sql
+SELECT p.id, p.url
+FROM posts AS p
+JOIN users AS u ON u.id = p.user_id
+WHERE u.username = 'kyle_h';
+```
+**Output:**
+```
+ id | url
+----+-----
+(0 rows)
+```
+That's not an error, there are simply no rows. Users who don't exist give the same empty result, so your app must tell the two cases apart.
+
+### Posts per user (the summary)
+```sql
+SELECT u.username, COUNT(p.id) AS posts
+FROM users AS u
+LEFT JOIN posts AS p ON p.user_id = u.id
+GROUP BY u.id
+ORDER BY posts DESC, u.username;
+```
+**Output:**
+```
+ username  | posts
+-----------+-------
+ alyson14  |     3
+ monahan93 |     2
+ pferrer   |     2
+ rosalia64 |     2
+ gwen20    |     1
+ joany77   |     1
+ mara_t    |     1
+ 99stroman |     0
+ kyle_h    |     0
+ si93onis  |     0
+(10 rows)
+```
+`LEFT JOIN` plus `COUNT(p.id)` keeps users with zero posts (topic 53). The counts add up to **12**, the number of posts.
+
+### Join or subquery?
+| | Join | Subquery |
+|---|---|---|
+| **Needs columns from `users`** | ✅ Yes | ❌ No |
+| **Needs the user to be unique** | No | ✅ Yes, or use `IN` |
+| **Reads like** | "Posts joined to their user" | "Posts where the user is X" |
+
+### In Prisma
+```tsx
+const posts = await db.post.findMany({
+  where: { user: { username } },
+  orderBy: { id: "asc" },
+});
+```
+Check the Prisma docs for your version.
+
+> ⚠️ **Warning:** **Text comparison is case-sensitive.** `'Alyson14'` finds nothing. Use `LOWER(u.username) = LOWER('Alyson14')` if you want to ignore case (topic 9).
+
+> ⚠️ **Warning:** Always add `ORDER BY` to a list. Without it, the order isn't guaranteed (topic 59).
+
+> ⚠️ **Warning:** `= (subquery)` breaks if the inner query ever returns two rows. Prefer `IN` when uniqueness isn't guaranteed.
+
+> 🏆 **Golden Rule:** **Follow the foreign key.** The user's id lives in `posts.user_id`, so filter on it directly when you have the id, and join when you only have the name.
