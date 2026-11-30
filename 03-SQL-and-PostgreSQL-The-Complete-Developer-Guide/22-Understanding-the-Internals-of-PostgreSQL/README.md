@@ -231,3 +231,129 @@ Commands that rewrite a table, such as `TRUNCATE` and `VACUUM FULL`, give it a *
 > ⚠️ **Warning:** The data directory is owned by the `postgres` operating-system user, so you usually can't open it as a normal user. That's by design.
 
 > 🏆 **Golden Rule:** **A table is a file, and `pg_relation_filepath()` tells you which one.** Everything about speed comes from how Postgres reads that file.
+
+
+
+
+
+## 🧱 142. Heaps, Blocks, and Tuples
+
+**What it does:** Defines the three words Postgres uses for storage. The **heap** is a table's file. A **block** (or **page**) is a fixed 8 KB chunk of that file. A **tuple** (or **item**) is one **row**.
+**Why it is used:** Postgres never reads "a row" from disk. It reads a **whole block** and picks the row out of it. That one fact explains most performance behavior.
+**When to use it:** Any time you wonder how much work a query really does.
+
+**Analogy:** A **book**. The whole book is the heap, each page is a block, and each line of text is a tuple. To read one line, you still have to **turn to the page**.
+
+### The three words
+| Word | Also called | Meaning | Example |
+|---|---|---|---|
+| **Heap** | Relation file | All the rows of one table, unsorted | The `users` file |
+| **Block** | Page | A fixed-size chunk of the heap | 8192 bytes |
+| **Tuple** | Item, row | One row, stored inside a block | One user |
+
+### How big is a block?
+```sql
+SHOW block_size;
+```
+**Output:**
+```
+ block_size
+------------
+ 8192
+(1 row)
+```
+That's 8 KB, the default for almost every installation.
+
+### Every row has an address: `ctid`
+`ctid` is a hidden column on every table. It means **(block number, item number)**:
+```sql
+SELECT ctid, id, username FROM users ORDER BY id;
+```
+**Output:**
+```
+  ctid  | id | username
+--------+----+-----------
+ (0,1)  |  1 | monahan93
+ (0,2)  |  2 | pferrer
+ (0,3)  |  3 | si93onis
+ (0,4)  |  4 | 99stroman
+ (0,5)  |  5 | alyson14
+ (0,6)  |  6 | gwen20
+ (0,7)  |  7 | rosalia64
+ (0,8)  |  8 | joany77
+ (0,9)  |  9 | kyle_h
+ (0,10) | 10 | mara_t
+(10 rows)
+```
+All ten users sit in **block 0**, items 1 to 10. Blocks are numbered from 0.
+
+### How many blocks does a table have?
+```sql
+SELECT pg_relation_size('users') / current_setting('block_size')::int AS blocks;
+```
+**Output:**
+```
+ blocks
+--------
+      1
+(1 row)
+```
+
+### A bigger table spreads over many blocks
+This uses the `scratch_numbers` table from topic 140 (re-create it there if you dropped it):
+```sql
+SELECT pg_relation_size('scratch_numbers') / 8192 AS blocks;
+```
+**Output:**
+```
+ blocks
+--------
+    443
+(1 row)
+```
+**How many rows are in each block?**
+```sql
+SELECT (ctid::text::point)[0]::int AS block, COUNT(*) AS rows
+FROM scratch_numbers
+GROUP BY block
+ORDER BY block
+LIMIT 3;
+```
+**Output:**
+```
+ block | rows
+-------+------
+     0 |  226
+     1 |  226
+     2 |  226
+(3 rows)
+```
+**The last block is only partly full:**
+```sql
+SELECT (ctid::text::point)[0]::int AS block, COUNT(*) AS rows
+FROM scratch_numbers
+GROUP BY block
+ORDER BY block DESC
+LIMIT 1;
+```
+**Output:**
+```
+ block | rows
+-------+------
+   442 |  108
+(1 row)
+```
+`442 x 226 + 108 = 100,000`, so every row is accounted for. (`ctid::text::point` is a handy trick for pulling the block number out of `ctid`.)
+
+### Why this matters for speed
+| Question | Answer |
+|---|---|
+| To read **one** row, what does Postgres load? | The **whole 8 KB block** that contains it |
+| To find id 5 with no index? | It must check **every block** (all 443) |
+| Why are narrow rows faster to scan? | More rows fit in each block, so fewer blocks are read |
+
+> ⚠️ **Warning:** **`ctid` is not a stable id.** It changes when a row is updated (topic 143) or the table is rewritten. Never store it or use it as a key. Use your `id` column.
+
+> ⚠️ **Warning:** Rows come back in **no guaranteed order**. The `ctid` order looks tidy only because we inserted in order. Always add `ORDER BY` (topic 59).
+
+> 🏆 **Golden Rule:** **Postgres reads blocks, not rows.** Performance is mostly about how many blocks a query has to touch.
