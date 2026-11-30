@@ -109,3 +109,125 @@ The Query Tool has an **Explain** button (and **Explain Analyze**) that draws th
 > ⚠️ **Warning:** Cost numbers are **estimates**, not milliseconds. Compare them to each other, and trust `Execution Time` for real speed.
 
 > 🏆 **Golden Rule:** **Measure, don't guess.** Read the plan, find the step that does the most work, and fix that one.
+
+
+
+
+## 📂 141. Where Does Postgres Store Data
+
+**What it does:** Shows where your data physically lives: **files in a data directory**, with one file (or more) per table.
+**Why it is used:** "The database" feels abstract. Knowing it's ordinary files makes later ideas (blocks, indexes, `VACUUM`) concrete.
+**When to use it:** When you want to understand disk usage, backups, or why a query reads so much.
+
+**Analogy:** A **filing cabinet**. The cabinet is the data directory, each drawer is a database, and each folder in a drawer is a table.
+
+### Find the data directory
+```sql
+SHOW data_directory;
+```
+**Output (yours depends on your system):**
+```
+      data_directory
+---------------------------
+ /var/lib/postgresql/18/main
+(1 row)
+```
+Typical locations:
+
+| System | Usual data directory |
+|---|---|
+| Windows (EDB installer) | `C:\Program Files\PostgreSQL\18\data` |
+| macOS (EDB installer) | `/Library/PostgreSQL/18/data` |
+| macOS (Homebrew, Apple Silicon) | `/opt/homebrew/var/postgresql@18` |
+| Debian / Ubuntu | `/var/lib/postgresql/18/main` |
+| Fedora / RHEL | `/var/lib/pgsql/18/data` |
+
+### What's inside
+| Item | Holds |
+|---|---|
+| `base/` | **Your databases**, one folder per database |
+| `global/` | Data shared by the whole server (roles, the list of databases) |
+| `pg_wal/` | The write-ahead log (a safety journal of changes) |
+| `PG_VERSION` | The major version number |
+| `postgresql.conf`, `pg_hba.conf` | Settings and login rules (on some systems they live in `/etc`) |
+
+### Which folder is my database?
+```sql
+SELECT oid, datname FROM pg_database WHERE datname = 'social_app';
+```
+**Output (the number differs on your machine):**
+```
+  oid  |  datname
+-------+------------
+ 16421 | social_app
+(1 row)
+```
+Its files are under `base/16421/`.
+
+### Which file is my table?
+```sql
+SELECT pg_relation_filepath('users');
+```
+**Output (numbers differ):**
+```
+ pg_relation_filepath
+----------------------
+ base/16421/16436
+(1 row)
+```
+So the `users` table is the file `base/16421/16436`, named by a number, not by the table name. An index is a file too:
+```sql
+SELECT pg_relation_filepath('users_pkey');
+```
+**Output:**
+```
+ pg_relation_filepath
+----------------------
+ base/16421/16442
+(1 row)
+```
+
+### How big is it?
+```sql
+SELECT pg_relation_size('users') AS bytes,
+       pg_size_pretty(pg_relation_size('users')) AS pretty;
+```
+**Output:**
+```
+ bytes |    pretty
+-------+--------------
+  8192 | 8192 bytes
+(1 row)
+```
+**Exactly 8192.** That's **one block**, which is the next topic. In `psql`, `\dt+` shows the size of every table.
+
+### More files per table
+| File | Holds |
+|---|---|
+| `16436` | The table's rows (the **heap**) |
+| `16436_fsm` | The **free space map** (which blocks have room) |
+| `16436_vm` | The **visibility map** (which blocks are all up to date) |
+| `16436.1`, `.2`, ... | The table continues in a new file every **1 GB** |
+
+Very large values are also moved into a hidden companion table (called **TOAST**) instead of sitting in the main file.
+
+### The file name can change
+```sql
+SELECT relname, relfilenode FROM pg_class WHERE relname = 'users';
+```
+**Output:**
+```
+ relname | relfilenode
+---------+-------------
+ users   |       16436
+(1 row)
+```
+Commands that rewrite a table, such as `TRUNCATE` and `VACUUM FULL`, give it a **new** file number.
+
+> ⚠️ **Warning:** **Never edit, move, or delete files in the data directory** while Postgres is running. You can corrupt the whole database.
+
+> ⚠️ **Warning:** Copying the data directory is **not** a safe backup. Use `pg_dump` (topic 136).
+
+> ⚠️ **Warning:** The data directory is owned by the `postgres` operating-system user, so you usually can't open it as a normal user. That's by design.
+
+> 🏆 **Golden Rule:** **A table is a file, and `pg_relation_filepath()` tells you which one.** Everything about speed comes from how Postgres reads that file.
