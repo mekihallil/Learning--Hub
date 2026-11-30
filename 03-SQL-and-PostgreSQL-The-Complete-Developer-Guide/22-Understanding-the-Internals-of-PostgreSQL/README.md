@@ -357,3 +357,121 @@ LIMIT 1;
 > ⚠️ **Warning:** Rows come back in **no guaranteed order**. The `ctid` order looks tidy only because we inserted in order. Always add `ORDER BY` (topic 59).
 
 > 🏆 **Golden Rule:** **Postgres reads blocks, not rows.** Performance is mostly about how many blocks a query has to touch.
+
+
+
+
+## 🗺️ 143. Block Data Layout
+
+**What it does:** Opens up **one 8 KB block** to show how rows are arranged inside it: a header, a list of pointers, free space, and the rows themselves, packed from the end.
+**Why it is used:** The layout explains why updates leave old copies behind, why a block holds about 226 tiny rows, and why `VACUUM` exists.
+**When to use it:** When you want to understand disk space, `ctid`, and how updates really work.
+
+**Analogy:** A **page with a table of contents at the top and the entries written from the bottom up**. The contents list grows downward, the entries grow upward, and the blank space between them shrinks until the page is full.
+
+### The layout of one block
+```
+┌────────────────────────────────────────────┐ 0
+│ Page header (24 bytes)                     │
+├────────────────────────────────────────────┤ 24
+│ Item pointers (4 bytes each) ───►          │
+│ [1][2][3][4] ...                           │
+├────────────────────────────────────────────┤  ◄── lower
+│                                            │
+│            FREE SPACE                      │
+│                                            │
+├────────────────────────────────────────────┤  ◄── upper
+│ ... [tuple 4][tuple 3][tuple 2][tuple 1]   │
+│            ◄── tuples grow upward          │
+├────────────────────────────────────────────┤  ◄── special (empty in a heap)
+└────────────────────────────────────────────┘ 8192
+```
+| Part | Size | Job |
+|---|---|---|
+| **Page header** | 24 bytes | Bookkeeping, including the `lower`, `upper`, and `special` markers |
+| **Item pointers** | 4 bytes each | A small directory. Pointer 3 says where tuple 3 starts and how long it is |
+| **Free space** | Whatever is left | The gap between the pointers and the tuples |
+| **Tuples** | Variable | The row data, packed from the **end** of the block |
+| **Special space** | 0 in a table | Used by index blocks, not heap blocks |
+
+### Why pointers? The `ctid` link
+`ctid = (0, 3)` means "block 0, **item pointer 3**." The pointer then leads to the tuple. This extra step lets Postgres **move a tuple around inside the block** without changing its address.
+
+### What a tuple contains
+| Part | Size | Holds |
+|---|---|---|
+| **Tuple header** | 23 bytes, padded to 24 | Which transactions created or deleted it, its `ctid`, and flags |
+| **Null bitmap** | 1 bit per column, only if the row has a `NULL` | Which columns are `NULL` |
+| **Padding** | 0 to 7 bytes | Aligns the data to 8-byte boundaries |
+| **Column data** | Depends on the types | Your actual values |
+
+### The arithmetic, for a table of one integer
+```
+tuple  =  24 (header)  +  4 (integer)  =  28  →  rounded up to 32 bytes
+cost   =  32 (tuple)   +  4 (pointer)  =  36 bytes per row
+usable =  8192 - 24 (header)           =  8168 bytes per block
+rows   =  8168 / 36                    =  226 rows   (226.9, rounded down)
+```
+That's exactly the **226** rows per block we counted in topic 142.
+
+### Optional: look inside a real block
+The `pageinspect` extension is for learning only, and it needs superuser rights (as `postgres` you have them):
+```sql
+CREATE EXTENSION IF NOT EXISTS pageinspect;
+
+SELECT lower, upper, special, pagesize
+FROM page_header(get_raw_page('users', 0));
+```
+**Output (`lower` and `upper` follow the layout above):**
+```
+ lower | upper | special | pagesize
+-------+-------+---------+----------
+    64 |  ...  |    8192 |     8192
+(1 row)
+```
+`lower` is `24 + 4 x 10 = 64` for ten rows on a freshly seeded table. `upper` depends on the size of your rows. `special` equals `pagesize` because a heap block has no special space.
+
+### Why updates leave old copies behind
+Postgres never changes a row in place. An `UPDATE` **writes a new tuple** and leaves the old one, which is called **MVCC** (multi-version concurrency control). Other transactions can still see the old version until they're done.
+```sql
+BEGIN;
+
+UPDATE users SET bio = 'hello' WHERE id = 1;
+SELECT ctid, id, username FROM users WHERE id = 1;
+
+ROLLBACK;
+
+SELECT ctid, id, username FROM users WHERE id = 1;
+```
+**Output:**
+```
+BEGIN
+UPDATE 1
+ ctid  | id | username
+-------+----+-----------
+ (0,11) |  1 | monahan93
+(1 row)
+
+ROLLBACK
+ ctid  | id | username
+-------+----+-----------
+ (0,1) |  1 | monahan93
+(1 row)
+```
+The update made a **new tuple at item 11**. After `ROLLBACK`, the new copy is thrown away and the original at item 1 is visible again. The dead copy still takes up space until `VACUUM` cleans it up (topic 144).
+
+### What this means in practice
+| Fact | Consequence |
+|---|---|
+| A row must fit in a block | Rows can't exceed about 8 KB, so larger values are moved out of line (TOAST) |
+| Updates create new tuples | Tables with many updates collect dead copies ("bloat") |
+| Pointers decouple address from position | Rows can be tidied up inside a block |
+| Fewer, narrower columns | More rows per block, so faster scans |
+
+> ⚠️ **Warning:** Don't run `pageinspect` on a production database. It exposes raw page contents and needs superuser access.
+
+> ⚠️ **Warning:** After the rolled-back update above, `lower` reads `68` instead of `64` until a `VACUUM`, because the dead tuple still has its pointer.
+
+> ⚠️ **Warning:** Exact byte counts differ for rows that contain `NULL`s (the null bitmap adds bytes) and for columns of other types.
+
+> 🏆 **Golden Rule:** **A block is a header, a directory of pointers, free space, and rows packed from the back.** Updates add new rows instead of editing old ones, which is why cleanup matters.
