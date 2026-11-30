@@ -475,3 +475,153 @@ The update made a **new tuple at item 11**. After `ROLLBACK`, the new copy is th
 > ⚠️ **Warning:** Exact byte counts differ for rows that contain `NULL`s (the null bitmap adds bytes) and for columns of other types.
 
 > 🏆 **Golden Rule:** **A block is a header, a directory of pointers, free space, and rows packed from the back.** Updates add new rows instead of editing old ones, which is why cleanup matters.
+
+
+
+
+
+## 📚 144. Heap File Layout
+
+**What it does:** Zooms out from one block to the **whole heap file**: a numbered row of 8 KB blocks, with new rows going wherever there's room.
+**Why it is used:** This is the picture behind everything in the section: a table is just **blocks in a row**, and a query without an index reads them all.
+**When to use it:** To predict how big a table is, how much a scan costs, and why deleted rows don't shrink the file.
+
+**Analogy:** A **notebook of numbered pages**. To find a name with no index, you read every page. New entries go on any page with a blank line, or on a fresh page at the end.
+
+### The picture
+```
+Heap file for scratch_numbers (443 blocks x 8192 bytes)
+
+ block 0     block 1     block 2     ...    block 441    block 442
+┌────────┐  ┌────────┐  ┌────────┐         ┌────────┐   ┌────────┐
+│226 rows│  │226 rows│  │226 rows│   ...   │226 rows│   │108 rows│
+└────────┘  └────────┘  └────────┘         └────────┘   └────────┘
+   file size = number of blocks x 8192
+```
+
+### File size is blocks times 8192
+```sql
+SELECT
+  pg_relation_size('scratch_numbers') AS bytes,
+  pg_relation_size('scratch_numbers') / 8192 AS blocks,
+  pg_size_pretty(pg_relation_size('scratch_numbers')) AS pretty;
+```
+**Output:**
+```
+  bytes  | blocks | pretty
+---------+--------+---------
+ 3629056 |    443 | 3544 kB
+(1 row)
+```
+A table is **always a whole number of blocks**.
+
+### A full scan reads every block
+```sql
+EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM scratch_numbers WHERE id = 5;
+```
+**Output (timings and the hit/read split will differ):**
+```
+ Seq Scan on scratch_numbers  (cost=0.00..1693.00 rows=1 width=4) (actual time=... rows=1 loops=1)
+   Filter: (id = 5)
+   Rows Removed by Filter: 99999
+   Buffers: shared hit=443
+ Execution Time: ... ms
+```
+`Buffers` counts the blocks touched, and it adds up to **443**: every block in the file. (It shows `hit` for blocks already in memory and `read` for blocks fetched from disk.) That's the cost estimate from topic 140: `443 blocks + 100,000 rows x 0.01` plus the filter work.
+
+### Jumping straight to a row by its address
+A `ctid` is a direct address, so Postgres can read **one block** instead of scanning:
+```sql
+SELECT ctid, id FROM scratch_numbers WHERE ctid = '(442,1)';
+```
+**Output:**
+```
+  ctid   |  id
+---------+-------
+ (442,1) | 99893
+(1 row)
+```
+Block 442, item 1 holds id `442 x 226 + 1 = 99893`. The plan shows a `Tid Scan`. Indexes (a later topic) are a **sorted lookup** from a value to this kind of address.
+
+### Where do new rows go?
+| Step | What Postgres does |
+|---|---|
+| 1 | Check the **free space map** (`_fsm` file) for a block with room |
+| 2 | Put the tuple there, adding an item pointer |
+| 3 | If no block has room, **add a new block** to the end of the file |
+
+### Deleted rows don't shrink the file
+```sql
+DELETE FROM scratch_numbers WHERE id <= 50000;
+
+SELECT pg_size_pretty(pg_relation_size('scratch_numbers')) AS size_after_delete;
+```
+**Output:**
+```
+DELETE 50000
+ size_after_delete
+-------------------
+ 3544 kB
+(1 row)
+```
+Half the rows are gone, but the file is the **same size**. The deleted tuples are only marked dead.
+
+**Plain `VACUUM` frees space for reuse, but doesn't shrink the file:**
+```sql
+VACUUM scratch_numbers;
+SELECT pg_size_pretty(pg_relation_size('scratch_numbers')) AS size_after_vacuum;
+```
+**Output:**
+```
+VACUUM
+ size_after_vacuum
+-------------------
+ 3544 kB
+(1 row)
+```
+**`VACUUM FULL` rewrites the file compactly:**
+```sql
+VACUUM FULL scratch_numbers;
+SELECT pg_size_pretty(pg_relation_size('scratch_numbers')) AS size_after_full;
+```
+**Output:**
+```
+VACUUM
+ size_after_full
+-----------------
+ 1776 kB
+(1 row)
+```
+50,000 rows at 226 per block need **222 blocks**, and `222 x 8192 = 1,818,624` bytes, which is `1776 kB`.
+
+| Command | Effect | Locks the table? |
+|---|---|---|
+| `DELETE` | Marks tuples dead | No |
+| `VACUUM` | Makes dead space reusable **inside** the file. Only trailing empty blocks are returned to the OS | No |
+| `VACUUM FULL` | Rewrites the table into a **new, smaller file** | **Yes, it blocks reads and writes** |
+| autovacuum | Runs `VACUUM` for you in the background | No |
+
+### Clean up
+```sql
+DROP TABLE scratch_numbers;
+```
+**Output:**
+```
+DROP TABLE
+```
+
+### The whole section in four lines
+```
+A table   = a heap file
+A file    = numbered 8 KB blocks
+A block   = header + pointers + free space + tuples
+A tuple   = one row version
+```
+
+> ⚠️ **Warning:** **`VACUUM FULL` locks the table** while it rewrites it. Avoid it on a busy production table. Regular autovacuum is usually enough.
+
+> ⚠️ **Warning:** Don't expect a `DELETE` to free disk space. Dead tuples stay in the file until they're vacuumed, and the file only shrinks with `VACUUM FULL`.
+
+> ⚠️ **Warning:** `ctid` lookups are for understanding, not for application code, because `ctid` changes when a row is updated or the table is rewritten.
+
+> 🏆 **Golden Rule:** **Without an index, a query reads every block of the heap.** Smaller rows, fewer wasted blocks, and (next) indexes all come down to reading less of the file.
