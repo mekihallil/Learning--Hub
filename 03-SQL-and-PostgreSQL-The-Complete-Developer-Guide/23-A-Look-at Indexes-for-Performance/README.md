@@ -274,3 +274,138 @@ DROP INDEX
 > ⚠️ **Warning:** The planner decides whether to use an index. A new index sometimes isn't used, and `EXPLAIN` is how you find out.
 
 > 🏆 **Golden Rule:** **An index is a sorted lookup table kept next to your data.** It makes reads fast and writes a little slower, so build the ones your queries actually use.
+
+
+
+
+## 🌳 147. How an Index Works (theoretical only)
+
+**What it does:** Explains **why** an index is so fast, using the structure behind PostgreSQL's default index: the **B-tree**. This topic is **theory only**, with no new queries until the cleanup at the end.
+**Why it is used:** Once you can picture the tree, the rules from topic 146 (wildcards, expressions, write costs) stop being rules to memorize and become obvious.
+**When to use it:** When you want to understand an index rather than just create one.
+
+**Analogy:** A **multi-level directory in a building**. The lobby sign says "A to M: floor 2, N to Z: floor 3." The floor sign narrows it to a corridor, and the corridor sign names the room. Three quick glances, and you never searched the whole building.
+
+### The idea in one sentence
+**Keep the values sorted, then repeatedly split the search range into pieces.**
+
+Sorted data lets you **skip** huge parts of it. Looking for 70 in a sorted list, you can start in the middle, see that 70 is higher, and **throw away the entire lower half**.
+
+### The B-tree
+```
+                        ┌──────────────────────────┐
+   ROOT page            │  1  │ 50000 │ 75000      │
+                        └──┬─────┬───────┬─────────┘
+                           │     │       │
+         ┌─────────────────┘     │       └──────────────────┐
+         ▼                       ▼                          ▼
+   ┌──────────────┐      ┌───────────────┐        ┌──────────────────┐
+   │ 1  │ 227│...│      │ 50000 │ ...   │        │ 75000 │ ...      │   LEAF pages
+   └──┬───┬───────┘      └──────┬────────┘        └────────┬─────────┘
+      │   │                     │                          │
+      ▼   ▼                     ▼                          ▼
+  (0,1) (1,1)  ...         ctid addresses            ctid addresses    → the table rows
+```
+| Part | Job |
+|---|---|
+| **Root page** | The starting point. Its entries say "values from here to here are down this way" |
+| **Internal pages** | More signposts (only in larger indexes) |
+| **Leaf pages** | The bottom level. Each entry is a **value plus a `ctid`** (topic 142) |
+| **Pointers to the table** | A `ctid` leads to the exact block and row in the heap |
+
+**Every node is one 8 KB page,** laid out like the pages in topic 143. A page holds a **sorted list of entries**, and Postgres can binary-search inside it.
+
+### A lookup, step by step
+Finding `id = 70000`:
+```
+1. Read the ROOT page.
+   Binary-search its entries: 70000 falls between 50000 and 75000.
+   → follow the pointer for "50000 and up".
+
+2. Read the LEAF page.
+   Binary-search its entries: find the entry 70000 → ctid (309,57).
+
+3. Read the TABLE block 309 and pick up item 57.
+   → done.
+```
+**Total: 2 index pages and 1 table block, 3 reads**, against 443 for a full scan (topic 145).
+
+### Why the tree stays so shallow
+A page of integer keys holds roughly **350 or more entries**, so each level fans out about 350 ways:
+
+| Levels in the tree | Rows it can index (about) |
+|---|---|
+| 1 (just a root) | 350 |
+| 2 (root + leaves) | 130,000 |
+| 3 | 45 million |
+| 4 | 16 billion |
+
+Our 100,000-row index needs only **two levels**: one root page pointing at roughly 270 leaf pages. Going from 100,000 rows to 45 million rows adds just **one more page read**. That's the magic of a B-tree: the work grows with the **logarithm** of the table, not the table itself.
+
+**Inside each page** the search is a binary search, about 8 or 9 comparisons for a page of 350 entries. A full lookup is around 20 comparisons in total, against 100,000 for a scan.
+
+### The tree stays balanced
+Every leaf is at **the same depth**, so every lookup costs the same. That's what the "B" is often said to stand for: **balanced**.
+
+### What else the sorted leaves give you
+| Capability | Why it works |
+|---|---|
+| **Equality:** `id = 5` | Walk down the tree |
+| **Ranges:** `id BETWEEN 100 AND 200` | Find 100, then read neighboring leaf entries **in order** (leaf pages are linked) |
+| **Sorting:** `ORDER BY id LIMIT 10` | The entries are **already sorted**, so no separate sort is needed |
+| **Min and max:** `MIN(id)` | The first or last leaf entry |
+| **Uniqueness:** `UNIQUE` | Look up the value, and if it's there, reject the insert |
+
+### What the sorted structure **can't** do
+| Query | Why it can't use the index |
+|---|---|
+| `WHERE name LIKE '%son'` | The sort order starts at the **front** of the text, and `%son` doesn't say where to start |
+| `WHERE id + 0 = 5` | The tree is sorted by `id`, not by `id + 0` (topic 146) |
+| `WHERE LOWER(name) = 'x'` | Sorted by `name`, not `LOWER(name)`. An **expression index** fixes this |
+| `WHERE id <> 5` | Nearly every entry qualifies, so there's nothing to skip |
+| A column that returns half the table | Hopping to thousands of blocks is slower than one straight scan |
+
+### What happens when data changes
+| Event | What the index does |
+|---|---|
+| `INSERT` | Find the right leaf, and add the entry in sorted position |
+| Leaf page full | **Page split:** move half the entries to a new page and add a signpost to the parent. Splits can bubble up, and in rare cases make the tree one level taller |
+| `UPDATE` of an indexed column | New row version, new index entry, old one left to vacuum (topic 143) |
+| `DELETE` | The entry is marked dead, and `VACUUM` reclaims it later (topic 144) |
+
+This is exactly why indexes **slow writes**: each change touches the table **and** every index on it.
+
+### Other kinds of index (just the names)
+| Type | Good for |
+|---|---|
+| **B-tree** (the default) | Equality, ranges, sorting. Covers most needs |
+| **Hash** | Equality only |
+| **GIN** | Arrays, JSON, full-text search |
+| **GiST** | Geometry and nearest-neighbor search |
+| **BRIN** | Huge tables whose values are naturally in order, with a tiny index |
+
+### Review: why each rule from topic 146 follows
+```
+Sorted entries      →  jump to a value, skip the rest
+Shallow tree        →  few page reads, even for huge tables
+ctid at the leaf    →  one more hop to the heap block
+Sorted by the column →  breaks if you change the column or wildcard the front
+One entry per row   →  every write has more work to do
+```
+
+### Clean up
+This is the end of the scan and index demos:
+```sql
+DROP TABLE IF EXISTS scan_demo;
+```
+**Output:**
+```
+DROP TABLE
+```
+(Dropping the table removes its index too.)
+
+> ⚠️ **Warning:** The numbers here are **approximate**. The real fan-out depends on key size. A long text key fits fewer entries per page, so the tree gets taller sooner.
+
+> ⚠️ **Warning:** Treat a B-tree as a **model**, not an exact picture. Real indexes also handle duplicates, concurrency, and cleanup in ways that go beyond this topic.
+
+> 🏆 **Golden Rule:** **An index is a sorted, shallow tree whose leaves point at table rows.** Anything that keeps the search in sorted order is fast, and anything that scrambles the order (wildcards at the front, functions on the column) forces a full scan.
