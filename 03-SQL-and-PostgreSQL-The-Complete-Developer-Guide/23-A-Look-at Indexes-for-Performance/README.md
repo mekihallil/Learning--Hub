@@ -137,3 +137,140 @@ Postgres chooses the plan itself. On a 10-row table like `users`, it will scan t
 > ⚠️ **Warning:** `EXPLAIN ANALYZE` actually **runs** the statement. For an `UPDATE` or `DELETE`, wrap it in `BEGIN` ... `ROLLBACK` (topic 140).
 
 > 🏆 **Golden Rule:** **A full scan costs the size of the table, no matter how few rows you want.** If you want a few rows out of many and you ask for them often, you need a better way in (topic 146).
+
+
+
+
+
+## 📇 146. What's an Index
+
+**What it does:** An **index** is a separate, **sorted** structure that maps column values to the **address** of the matching rows. Postgres searches the small, sorted index, then jumps straight to the right block.
+**Why it is used:** It turns "read the whole table" into "look it up." A search that touched 443 blocks touches only a handful.
+**When to use it:** On columns you **filter, join, or sort by** often, in tables that are big enough to matter.
+
+**Analogy:** The **index at the back of a book**. Instead of reading every page for "photosynthesis," you look it up alphabetically and go straight to page 214.
+
+### What an index looks like
+```
+Index on scan_demo(id)            Table (heap)
+ value  →  address (ctid)          block 0:  rows 1..226
+    1   →  (0,1)                   block 1:  rows 227..452
+    2   →  (0,2)                   ...
+    3   →  (0,3)                   block 442: rows 99893..100000
+  ...
+  227   →  (1,1)
+```
+The index is **sorted by value** and each entry holds a `ctid`, the block and item address from topic 142.
+
+### Create one
+```sql
+CREATE INDEX scan_demo_id_idx ON scan_demo (id);
+```
+**Output:**
+```
+CREATE INDEX
+```
+| Part | Meaning |
+|---|---|
+| `scan_demo_id_idx` | A name you choose (`table_column_idx` is a good convention) |
+| `ON scan_demo (id)` | The table and the column to sort and search by |
+
+### See the difference
+```sql
+EXPLAIN SELECT * FROM scan_demo WHERE id = 5;
+```
+**Output (the cost numbers are typical):**
+```
+                                 QUERY PLAN
+----------------------------------------------------------------------------
+ Index Scan using scan_demo_id_idx on scan_demo  (cost=0.29..8.31 rows=1 width=8)
+   Index Cond: (id = 5)
+(1 row)
+```
+The cost dropped from **1693** to about **8**. `Index Cond` replaces `Filter`, because the index finds the row **directly** instead of testing every row.
+```sql
+EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM scan_demo WHERE id = 5;
+```
+**Output (times and exact buffer counts will differ):**
+```
+ Index Scan using scan_demo_id_idx on scan_demo  (cost=0.29..8.31 rows=1 width=8) (actual time=0.0xx..0.0xx rows=1 loops=1)
+   Index Cond: (id = 5)
+   Buffers: shared hit=3
+ Execution Time: 0.0xx ms
+```
+About **3 blocks** instead of 443: a couple of index blocks, plus the one table block that holds the row. (Topic 147 explains why.)
+
+### Indexes you already have
+You've been creating indexes without noticing. A `PRIMARY KEY` or `UNIQUE` constraint builds one automatically (topics 24 and 100):
+```sql
+SELECT indexname FROM pg_indexes WHERE tablename = 'users' ORDER BY indexname;
+```
+**Output:**
+```
+     indexname
+--------------------
+ users_pkey
+ users_username_key
+(2 rows)
+```
+That's why looking up a user by `id` or `username` is fast, and why `UNIQUE` can reject duplicates quickly. Foreign key columns do **not** get an index automatically, which is why we added `posts_user_id_idx` ourselves (topic 130).
+
+### How big is an index?
+```sql
+SELECT pg_size_pretty(pg_relation_size('scan_demo_id_idx')) AS index_size,
+       pg_size_pretty(pg_relation_size('scan_demo')) AS table_size;
+```
+**Output (the index size may differ slightly):**
+```
+ index_size | table_size
+------------+------------
+ 2208 kB    | 3544 kB
+(1 row)
+```
+The index is about **60% of the table**. It's a real, separate structure that takes real disk space.
+
+### When an index can't help
+**1. The column is wrapped in an expression** (topic 17):
+```sql
+EXPLAIN SELECT * FROM scan_demo WHERE id + 0 = 5;
+```
+**Output:**
+```
+ Seq Scan on scan_demo  (cost=... rows=... width=8)
+   Filter: ((id + 0) = 5)
+```
+The index is sorted by `id`, not by `id + 0`, so Postgres falls back to a scan. Write `WHERE id = 5` instead.
+
+**2. The query returns most of the table.** Jumping around via an index is slower than one straight read.
+
+**3. The table is tiny.** One block is always cheaper to scan.
+
+**4. A leading wildcard:** `WHERE name LIKE '%son'` can't use a normal index, because the sort order starts at the **beginning** of the text.
+
+### The price of an index
+| Effect | Detail |
+|---|---|
+| **Slower writes** | Every `INSERT`, `UPDATE`, or `DELETE` must also update each index |
+| **More disk** | Each index is its own file |
+| **More to maintain** | Dead entries pile up and need vacuuming (topic 144) |
+| **Planner choice** | More indexes mean more plans to consider |
+
+Read-heavy tables benefit a lot. Write-heavy tables with many indexes pay for it.
+
+### Remove an index
+```sql
+DROP INDEX scan_demo_id_idx;
+```
+**Output:**
+```
+DROP INDEX
+```
+`DROP INDEX` removes only the index, and the table and its data are untouched.
+
+> ⚠️ **Warning:** **Don't index everything.** Add an index for a **measured** slow query, then check with `EXPLAIN` that Postgres actually uses it.
+
+> ⚠️ **Warning:** On a big production table, `CREATE INDEX` blocks writes while it builds. `CREATE INDEX CONCURRENTLY` avoids that, at the cost of taking longer.
+
+> ⚠️ **Warning:** The planner decides whether to use an index. A new index sometimes isn't used, and `EXPLAIN` is how you find out.
+
+> 🏆 **Golden Rule:** **An index is a sorted lookup table kept next to your data.** It makes reads fast and writes a little slower, so build the ones your queries actually use.
