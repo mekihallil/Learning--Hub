@@ -409,3 +409,159 @@ DROP TABLE
 > ⚠️ **Warning:** Treat a B-tree as a **model**, not an exact picture. Real indexes also handle duplicates, concurrency, and cleanup in ways that go beyond this topic.
 
 > 🏆 **Golden Rule:** **An index is a sorted, shallow tree whose leaves point at table rows.** Anything that keeps the search in sorted order is fast, and anything that scrambles the order (wildcards at the front, functions on the column) forces a full scan.
+
+
+
+
+
+## 🛠️ 148. Creating an Index
+
+**What it does:** `CREATE INDEX` builds a sorted lookup structure on one or more columns, so Postgres can find matching rows without reading the whole table (topics 146 and 147).
+**Why it is used:** One statement can turn a slow full scan into a near-instant lookup.
+**When to use it:** After you've **measured** a slow query that filters, joins, or sorts on a column.
+
+**Analogy:** Adding a **tab to a thick binder**. The pages don't change, but now you can flip straight to the one you want.
+
+### Build the practice table
+```sql
+DROP TABLE IF EXISTS people;
+
+CREATE TABLE people AS
+SELECT
+  g AS id,
+  'user' || g AS username,
+  (ARRAY['ET','JP','US','FR','BR'])[1 + g % 5] AS country,
+  NOW() - (g || ' minutes')::interval AS created_at
+FROM generate_series(1, 100000) AS g;
+
+ANALYZE people;
+```
+**Output:**
+```
+DROP TABLE
+SELECT 100000
+ANALYZE
+```
+
+### Before: a full scan
+```sql
+EXPLAIN SELECT * FROM people WHERE username = 'user500';
+```
+**Output (cost numbers will differ):**
+```
+ Seq Scan on people  (cost=0.00..... rows=1 width=...)
+   Filter: (username = 'user500'::text)
+```
+
+### Create the index
+```sql
+CREATE INDEX people_username_idx ON people (username);
+```
+**Output:**
+```
+CREATE INDEX
+```
+### After: an index scan
+```sql
+EXPLAIN SELECT * FROM people WHERE username = 'user500';
+```
+**Output:**
+```
+ Index Scan using people_username_idx on people  (cost=0.42..8.44 rows=1 width=...)
+   Index Cond: (username = 'user500'::text)
+```
+`Filter` became `Index Cond`, and the cost fell from a four-digit number to about 8.
+
+### The syntax
+```sql
+CREATE INDEX index_name ON table_name (column);
+```
+| Part | Meaning |
+|---|---|
+| `index_name` | Your choice. The convention `table_column_idx` makes it easy to recognize |
+| `table_name (column)` | Which column the sorted structure is built on |
+
+### Variations
+| You want | Write |
+|---|---|
+| Several columns together | `CREATE INDEX people_country_created_idx ON people (country, created_at);` |
+| A uniqueness rule too | `CREATE UNIQUE INDEX people_id_key ON people (id);` |
+| Case-insensitive lookups | `CREATE INDEX people_username_lower_idx ON people (LOWER(username));` |
+| No error if it exists | `CREATE INDEX IF NOT EXISTS ...` |
+| Build without blocking writes | `CREATE INDEX CONCURRENTLY ...` |
+
+**A multi-column index.** Column order matters, because the index is sorted by the **first** column, then the second:
+```sql
+CREATE INDEX people_country_created_idx ON people (country, created_at);
+```
+**Output:**
+```
+CREATE INDEX
+```
+It helps queries that filter on `country`, or on `country` **and** `created_at`. A query that filters on `created_at` **alone** generally can't use it efficiently, like a phone book sorted by last name then first name being no help for finding a first name.
+
+**An expression index** fixes the problem from topic 147:
+```sql
+CREATE INDEX people_username_lower_idx ON people (LOWER(username));
+
+EXPLAIN SELECT * FROM people WHERE LOWER(username) = 'user500';
+```
+**Output:**
+```
+CREATE INDEX
+ Index Scan using people_username_lower_idx on people  (cost=... rows=1 width=...)
+   Index Cond: (lower(username) = 'user500'::text)
+```
+The query must use the **same expression** as the index.
+
+**A unique index** rejects duplicates:
+```sql
+CREATE UNIQUE INDEX people_id_key ON people (id);
+
+INSERT INTO people (id, username, country, created_at) VALUES (5, 'dup', 'ET', NOW());
+```
+**Output:**
+```
+CREATE INDEX
+ERROR:  duplicate key value violates unique constraint "people_id_key"
+DETAIL:  Key (id)=(5) already exists.
+```
+The message says "constraint" even though we made an index.
+
+### See your indexes
+```sql
+\d people
+```
+**Output (the part that matters):**
+```
+Indexes:
+    "people_country_created_idx" btree (country, created_at)
+    "people_id_key" UNIQUE, btree (id)
+    "people_username_idx" btree (username)
+    "people_username_lower_idx" btree (lower(username))
+```
+`\di` lists every index in the database, and `\di+` adds sizes.
+
+### Remove an index
+```sql
+DROP INDEX people_username_lower_idx;
+```
+**Output:**
+```
+DROP INDEX
+```
+The table and its data are untouched.
+
+### Without a name
+```sql
+CREATE INDEX ON people (country);
+```
+Postgres names it for you (`people_country_idx`), but explicit names are easier to find later.
+
+> ⚠️ **Warning:** `CREATE INDEX` **blocks writes** to the table while it builds. On a big production table use `CREATE INDEX CONCURRENTLY`, which is slower and can't run inside a transaction block.
+
+> ⚠️ **Warning:** Build an index on an **unsorted prefix** and you may find it's never used. Always check the plan with `EXPLAIN` afterwards.
+
+> ⚠️ **Warning:** A unique index fails to build if the column already contains duplicates (topic 100). Fix the data first.
+
+> 🏆 **Golden Rule:** **Create the index, then prove it with `EXPLAIN`.** If the plan still says `Seq Scan`, the index isn't helping that query.
