@@ -966,3 +966,181 @@ DROP INDEX
 > ⚠️ **Warning:** Some types need an **extension** or a special operator class. For example, `pg_trgm` helps `LIKE '%text%'`, and `btree_gist` allows more combinations. Check the PostgreSQL docs for your version.
 
 > 🏆 **Golden Rule:** **B-tree by default.** Reach for GIN when one cell holds many values, BRIN when a huge table is naturally ordered, and partial indexes when you only ever query a slice.
+
+
+
+
+## 🤖 152. Automatically Generated Indexes
+
+**What it does:** Shows which constraints make Postgres **build an index for you**, and which don't. `PRIMARY KEY` and `UNIQUE` create one automatically. Foreign keys, `NOT NULL`, `CHECK`, and `DEFAULT` do not.
+**Why it is used:** Knowing what you already have stops you from adding duplicates, and from forgetting the indexes you do need.
+**When to use it:** Before adding any index, and when auditing a schema.
+
+**Analogy:** Some furniture **comes with its own shelf**: a desk with built-in drawers (primary key, unique). Other items, like a lamp (foreign key), need a shelf bought separately.
+
+### Clean up, then look at the real schema
+Drop the practice tables from the earlier topics, so only the `social_app` tables remain:
+```sql
+DROP TABLE IF EXISTS people, docs;
+```
+**Output:**
+```
+DROP TABLE
+```
+```sql
+SELECT tablename, indexname
+FROM pg_indexes
+WHERE schemaname = 'public'
+ORDER BY tablename, indexname;
+```
+**Output (21 rows, the order may differ on your system):**
+```
+   tablename   |            indexname
+---------------+---------------------------------
+ comments      | comments_pkey
+ comments      | comments_post_id_idx
+ comments      | comments_user_id_idx
+ followers     | followers_follower_id_idx
+ followers     | followers_pkey
+ hashtags      | hashtags_pkey
+ hashtags      | hashtags_title_key
+ likes         | likes_comment_id_idx
+ likes         | likes_pkey
+ likes         | likes_post_id_idx
+ likes         | likes_user_comment_idx
+ likes         | likes_user_post_idx
+ post_hashtags | post_hashtags_hashtag_id_idx
+ post_hashtags | post_hashtags_pkey
+ posts         | posts_pkey
+ posts         | posts_user_id_idx
+ tags          | tags_pkey
+ tags          | tags_post_id_user_id_key
+ tags          | tags_user_id_idx
+ users         | users_pkey
+ users         | users_username_key
+(21 rows)
+```
+
+### Which of these did Postgres make?
+Constraints that create an index (`p` is primary key, `u` is unique):
+```sql
+SELECT conrelid::regclass AS table_name, conname, contype
+FROM pg_constraint
+WHERE contype IN ('p', 'u') AND connamespace = 'public'::regnamespace
+ORDER BY 1, 2;
+```
+**Output (11 rows, the order may differ):**
+```
+  table_name   |         conname          | contype
+---------------+--------------------------+---------
+ comments      | comments_pkey            | p
+ followers     | followers_pkey           | p
+ hashtags      | hashtags_pkey            | p
+ hashtags      | hashtags_title_key       | u
+ likes         | likes_pkey               | p
+ post_hashtags | post_hashtags_pkey       | p
+ posts         | posts_pkey               | p
+ tags          | tags_pkey                | p
+ tags          | tags_post_id_user_id_key | u
+ users         | users_pkey               | p
+ users         | users_username_key       | u
+(11 rows)
+```
+**Of the 21 indexes, 11 came from constraints and 10 we created by hand.**
+
+### The rules
+| You declare | Index created automatically? | Name Postgres gives it |
+|---|---|---|
+| `PRIMARY KEY` | ✅ Yes | `table_pkey` |
+| `UNIQUE` | ✅ Yes | `table_column_key` |
+| `FOREIGN KEY` | ❌ **No** | (none) |
+| `NOT NULL`, `CHECK`, `DEFAULT` | ❌ No | (none) |
+| `SERIAL` / identity | ❌ No (the primary key does it) | (none) |
+
+### Foreign keys are the classic gap
+A foreign key only **checks** values (topic 27). It doesn't speed up queries on the column. In our schema we added those indexes by hand (topics 130 to 134):
+
+| Foreign key column | Index we added |
+|---|---|
+| `posts.user_id` | `posts_user_id_idx` |
+| `comments.post_id`, `comments.user_id` | `comments_post_id_idx`, `comments_user_id_idx` |
+| `likes.post_id`, `likes.comment_id` | `likes_post_id_idx`, `likes_comment_id_idx` |
+| `tags.user_id` | `tags_user_id_idx` |
+| `post_hashtags.hashtag_id` | `post_hashtags_hashtag_id_idx` |
+| `followers.follower_id` | `followers_follower_id_idx` |
+
+You need them for **two** reasons: finding "all comments on this post," and `ON DELETE CASCADE`, which must find every child row of the deleted parent.
+
+### Why some foreign keys don't need an extra index
+A multi-column index serves its **first** column too (topic 148):
+
+| Table | Existing index | Covers lookups by |
+|---|---|---|
+| `followers` | `followers_pkey (leader_id, follower_id)` | `leader_id` (so we only added `follower_id`) |
+| `post_hashtags` | `post_hashtags_pkey (post_id, hashtag_id)` | `post_id` (so we only added `hashtag_id`) |
+| `tags` | `tags_post_id_user_id_key (post_id, user_id)` | `post_id` (so we only added `user_id`) |
+
+### Don't duplicate what you already have
+```sql
+-- users.username is already UNIQUE, so it already has an index.
+CREATE INDEX users_username_dup_idx ON users (username);
+```
+**Output:**
+```
+CREATE INDEX
+```
+It succeeds, but you now maintain **two** identical indexes (topic 150). Undo it:
+```sql
+DROP INDEX users_username_dup_idx;
+```
+**Output:**
+```
+DROP INDEX
+```
+
+### You can't drop a constraint's index directly
+```sql
+DROP INDEX users_username_key;
+```
+**Output:**
+```
+ERROR:  cannot drop index users_username_key because constraint users_username_key on table users requires it
+HINT:  You can drop constraint users_username_key on table users instead.
+```
+Drop the **constraint**, and its index goes too:
+```sql
+ALTER TABLE users DROP CONSTRAINT users_username_key;
+```
+Only do that if you truly want to lose the uniqueness rule. To put it back, run `ALTER TABLE users ADD CONSTRAINT users_username_key UNIQUE (username);`.
+
+### Unique constraint or unique index?
+| | `UNIQUE` constraint | `CREATE UNIQUE INDEX` |
+|---|---|---|
+| **Enforces uniqueness** | ✅ | ✅ |
+| **Creates an index** | ✅ Automatically | ✅ It **is** the index |
+| **Can be a foreign key target** | ✅ | ❌ |
+| **Can be partial or on an expression** | ❌ | ✅ |
+| **Shows in** | `pg_constraint` and `pg_indexes` | `pg_indexes` only |
+
+We used the partial form for likes (`likes_user_post_idx`) because a plain constraint can't have a `WHERE` (topic 132).
+
+### An audit checklist
+| Check | Question |
+|---|---|
+| Primary keys | Does every table have one? |
+| Foreign keys | Does each have an index, either its own or as the first column of another? |
+| Unique rules | Are they constraints or unique indexes, and are any duplicated? |
+| Unused indexes | Does `pg_stat_user_indexes` show any at zero scans? (topic 150) |
+
+> ⚠️ **Warning:** **Foreign keys don't get an automatic index.** Without one, joins and cascading deletes on a big table can be slow.
+
+> ⚠️ **Warning:** Don't drop a primary key or unique index just because `idx_scan` is zero. It's **enforcing a rule** (topic 150).
+
+> ⚠️ **Warning:** Prisma creates the primary key and unique indexes from your schema, but foreign key indexes may need `@@index([...])`. Check the Prisma docs for your version.
+
+> 🏆 **Golden Rule:** **Primary keys and unique constraints give you an index for free. Foreign keys don't.** List what you already have before adding anything, and avoid duplicates.
+
+
+
+
+
