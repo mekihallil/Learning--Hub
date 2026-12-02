@@ -839,3 +839,130 @@ DROP TABLE
 > ⚠️ **Warning:** Dropping an index on a busy table can briefly block queries. `DROP INDEX CONCURRENTLY` avoids that.
 
 > 🏆 **Golden Rule:** **Index for a measured read problem, and review them regularly.** An index that's never used is pure cost.
+
+
+
+## 🧰 151. Index Types
+
+**What it does:** Covers the **kinds** of index PostgreSQL offers (**B-tree, Hash, GIN, GiST, BRIN**) and the **variations** you can build on top (unique, multi-column, expression, partial, covering).
+**Why it is used:** A B-tree handles most work, but some data (arrays, text search, huge ordered tables) is better served by a specialist.
+**When to use it:** When a plain index doesn't fit the data or the query.
+
+**Analogy:** A **toolbox**. A hammer (B-tree) does most jobs, but a screwdriver or a wrench sometimes fits better.
+
+### The index types
+| Type | Best for | Supports |
+|---|---|---|
+| **B-tree** (default) | Almost everything | `=`, `<`, `>`, `BETWEEN`, sorting, `LIKE 'abc%'` (with the right collation or operator class) |
+| **Hash** | Plain equality | `=` only |
+| **GIN** | Many values inside one cell: arrays, `jsonb`, full-text search | `@>`, `<@`, `&&`, `@@` |
+| **GiST** | Geometry, ranges, nearest-neighbor, some text search | Overlap, containment, distance |
+| **SP-GiST** | Special partitioned data, such as phone-number or IP-style prefixes | Specialized operators |
+| **BRIN** | Huge tables whose values follow the **physical order** (timestamps, ids) | Ranges, with a tiny index |
+
+If you write `CREATE INDEX` with no type, you get a B-tree.
+
+### Choose a type with `USING`
+```sql
+CREATE INDEX name ON table USING method (column);
+```
+
+### Hash: equality only
+```sql
+CREATE INDEX people_username_hash_idx ON people USING HASH (username);
+```
+**Output:**
+```
+CREATE INDEX
+```
+It can't do ranges or sorting, and a B-tree is usually just as fast for equality. Hash indexes have been crash-safe since PostgreSQL 10.
+
+### GIN: arrays, JSON, and text
+```sql
+CREATE TABLE docs (id SERIAL PRIMARY KEY, title TEXT, tags TEXT[]);
+
+INSERT INTO docs (title, tags)
+VALUES ('Trip', ARRAY['travel', 'food']), ('Notes', ARRAY['work']), ('Menu', ARRAY['food']);
+
+CREATE INDEX docs_tags_gin_idx ON docs USING GIN (tags);
+
+SELECT title FROM docs WHERE tags @> ARRAY['food'] ORDER BY id;
+```
+**Output:**
+```
+CREATE TABLE
+INSERT 0 3
+CREATE INDEX
+ title
+-------
+ Trip
+ Menu
+(2 rows)
+```
+`@>` means "contains." A B-tree can't index inside an array, and GIN can. On three rows Postgres will scan anyway, and the index starts paying off as the table grows. GIN also powers full-text search, such as `to_tsvector('english', body) @@ to_tsquery('travel')`.
+
+### BRIN: a tiny index for huge, ordered tables
+In `people`, `created_at` was generated in order, so its values follow the physical order of the file. Compare the two index types:
+```sql
+CREATE INDEX people_created_btree_idx ON people (created_at);
+CREATE INDEX people_created_brin_idx ON people USING BRIN (created_at);
+
+SELECT indexname, pg_size_pretty(pg_relation_size(indexname::regclass)) AS size
+FROM pg_indexes
+WHERE indexname LIKE 'people_created_%'
+ORDER BY indexname;
+```
+**Output (sizes are approximate):**
+```
+        indexname         |  size
+--------------------------+---------
+ people_created_brin_idx  | 24 kB
+ people_created_btree_idx | 2208 kB
+(2 rows)
+```
+A BRIN index stores only the **minimum and maximum of each range of blocks**, so it's hundreds of times smaller. It works only when the column's order matches the table's physical order, and it narrows the search to **blocks that might match**, rather than finding exact rows.
+
+### Variations that work with any type
+**Partial index:** index only the rows you query:
+```sql
+CREATE INDEX people_et_created_idx ON people (created_at) WHERE country = 'ET';
+```
+It's smaller and cheaper to maintain. A query must include the same `WHERE country = 'ET'` condition to use it.
+
+**Covering index (`INCLUDE`):** store extra columns so a query can be answered **from the index alone** (an index-only scan):
+```sql
+CREATE INDEX people_country_inc_idx ON people (country) INCLUDE (username);
+```
+**Unique, multi-column, and expression indexes** were covered in topic 148.
+
+### Quick chooser
+| Data or query | Use |
+|---|---|
+| Normal lookups, ranges, sorting | **B-tree** |
+| Rows in a few categories, you query only one | **Partial** B-tree |
+| `tags @> ...`, JSON, full-text | **GIN** |
+| Spatial or range overlap, nearest neighbor | **GiST** |
+| Billions of rows in time order | **BRIN** |
+| Equality only, and you have a reason | **Hash** |
+
+### Clean up the experiment
+```sql
+DROP TABLE IF EXISTS docs;
+DROP INDEX IF EXISTS people_username_hash_idx, people_created_brin_idx,
+  people_created_btree_idx, people_et_created_idx, people_country_inc_idx;
+```
+**Output:**
+```
+DROP TABLE
+DROP INDEX
+```
+
+> ⚠️ **Warning:** **Don't pick an exotic type because it sounds clever.** Start with a B-tree and switch only when the data or the plan tells you to.
+
+> ⚠️ **Warning:** A partial index is used only when your query's `WHERE` **implies** the index's `WHERE`. A mismatch means it's silently ignored.
+
+> ⚠️ **Warning:** BRIN gives wrong expectations on data that isn't physically ordered. If rows are inserted or updated randomly, it narrows almost nothing.
+
+> ⚠️ **Warning:** Some types need an **extension** or a special operator class. For example, `pg_trgm` helps `LIKE '%text%'`, and `btree_gist` allows more combinations. Check the PostgreSQL docs for your version.
+
+> 🏆 **Golden Rule:** **B-tree by default.** Reach for GIN when one cell holds many values, BRIN when a huge table is naturally ordered, and partial indexes when you only ever query a slice.
