@@ -565,3 +565,139 @@ Postgres names it for you (`people_country_idx`), but explicit names are easier 
 > ⚠️ **Warning:** A unique index fails to build if the column already contains duplicates (topic 100). Fix the data first.
 
 > 🏆 **Golden Rule:** **Create the index, then prove it with `EXPLAIN`.** If the plan still says `Seq Scan`, the index isn't helping that query.
+
+
+
+
+
+## 📏 149. Benchmarking Queries
+
+**What it does:** Shows how to **measure** whether a change (usually an index) actually made a query faster, using `EXPLAIN ANALYZE`, `\timing`, `BUFFERS`, and `pgbench`.
+**Why it is used:** Intuition about performance is often wrong. A benchmark turns "I think it's faster" into numbers you can compare.
+**When to use it:** Before adding an index (to see the problem) and after (to prove the fix).
+
+**Analogy:** A **stopwatch and a notebook**. You time the race before the new shoes, you time it again after, and you only believe the shoes if the numbers say so.
+
+### Setup
+This uses the `people` table from topic 148 (rebuild it there if you dropped it). Remove the username index so we have a "before":
+```sql
+DROP INDEX IF EXISTS people_username_idx;
+DROP INDEX IF EXISTS people_username_lower_idx;
+```
+**Output:**
+```
+DROP INDEX
+DROP INDEX
+```
+
+### The measuring tools
+| Tool | Measures | Notes |
+|---|---|---|
+| `\timing on` | Total time as `psql` sees it | Includes sending the result |
+| `EXPLAIN` | The **plan** and **estimated** cost | Doesn't run the query |
+| `EXPLAIN ANALYZE` | The plan plus **real** time and row counts | **Runs** the query |
+| `EXPLAIN (ANALYZE, BUFFERS)` | Adds the **blocks** touched | The most reliable "how much work" number |
+| `pgbench` | Throughput under many repeated or concurrent runs | Ships with PostgreSQL |
+| `pg_stat_statements` | Real queries from your running app | An extension, needs setup |
+
+### Benchmark 1: no index
+```sql
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT * FROM people WHERE username = 'user77777';
+```
+**Output (times will differ):**
+```
+ Seq Scan on people  (cost=... rows=1 width=...) (actual time=x.xxx..xx.xxx rows=1 loops=1)
+   Filter: (username = 'user77777'::text)
+   Rows Removed by Filter: 99999
+   Buffers: shared hit=7xx
+ Planning Time: 0.xxx ms
+ Execution Time: xx.xxx ms
+```
+`Buffers: shared hit=7xx` is roughly **every block in the table**, and `Rows Removed by Filter: 99999` is the waste (topic 145).
+
+### Benchmark 2: with the index
+```sql
+CREATE INDEX people_username_idx ON people (username);
+
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT * FROM people WHERE username = 'user77777';
+```
+**Output (times will differ):**
+```
+CREATE INDEX
+ Index Scan using people_username_idx on people  (cost=0.42..8.44 rows=1 width=...) (actual time=0.0xx..0.0xx rows=1 loops=1)
+   Index Cond: (username = 'user77777'::text)
+   Buffers: shared hit=4
+ Planning Time: 0.xxx ms
+ Execution Time: 0.0xx ms
+```
+### The comparison
+| | No index | With index |
+|---|---|---|
+| Plan | `Seq Scan` | `Index Scan` |
+| Rows removed by filter | 99,999 | none |
+| Blocks touched | about 700 | a handful |
+| Execution time | milliseconds to tens of ms | a small fraction of a millisecond |
+
+**The block count is the most stable number.** Time varies from run to run, but "about 700 blocks versus 4" doesn't.
+
+### Rules for a fair benchmark
+| Rule | Why |
+|---|---|
+| Run each query **several times** | The first run is often slow (a cold cache) |
+| Compare **plans first**, then times | A new plan shape explains a new time |
+| Change **one thing** at a time | Otherwise you won't know what helped |
+| `ANALYZE` after a bulk load | The planner needs fresh statistics (topic 140) |
+| Use **realistic data volume** | A tiny table always looks fast |
+| Use the **same query and values** | Don't compare a rare value with a common one |
+| Look at the **median**, not the best run | One lucky run proves nothing |
+
+### Skip the timing overhead when you only want the plan details
+```sql
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
+SELECT * FROM people WHERE username = 'user77777';
+```
+`TIMING OFF` leaves out per-step timings, which have their own overhead on some systems. You still get row counts and buffers.
+
+### Load testing with `pgbench`
+Save this as `lookup.sql` (it picks a random id each time):
+```sql
+\set id random(1, 100000)
+SELECT * FROM people WHERE id = :id;
+```
+Run it for 10 seconds with 4 clients, skipping the default setup:
+```bash
+pgbench -U postgres -d social_app -n -c 4 -T 10 -f lookup.sql
+```
+**Output (typical shape, numbers will differ):**
+```
+number of transactions actually processed: ...
+latency average = ... ms
+tps = ... (without initial connection time)
+```
+**`tps`** is transactions per second. Run it before and after adding an index and compare.
+
+### Measure your real app: `pg_stat_statements`
+It records every query shape with call counts and times, but it needs a one-time setup:
+```
+# postgresql.conf, then restart the server
+shared_preload_libraries = 'pg_stat_statements'
+```
+```sql
+CREATE EXTENSION pg_stat_statements;
+
+SELECT calls, ROUND(mean_exec_time::numeric, 2) AS avg_ms, LEFT(query, 60) AS query
+FROM pg_stat_statements
+ORDER BY mean_exec_time DESC
+LIMIT 5;
+```
+This shows your **slowest** queries as the app really runs them, which is a better place to start than guessing.
+
+> ⚠️ **Warning:** **`EXPLAIN ANALYZE` actually runs the query.** For `UPDATE` and `DELETE`, wrap it in `BEGIN` ... `ROLLBACK` (topic 140).
+
+> ⚠️ **Warning:** A fast result on a **warm cache** may not match a cold start after a restart. Test both if it matters.
+
+> ⚠️ **Warning:** A benchmark on your laptop isn't your production server. Use the numbers to **compare**, not to predict exact times.
+
+> 🏆 **Golden Rule:** **Measure before, change one thing, measure after.** Trust the plan and the blocks touched first, and the milliseconds second.
