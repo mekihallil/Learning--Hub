@@ -701,3 +701,141 @@ This shows your **slowest** queries as the app really runs them, which is a bett
 > ⚠️ **Warning:** A benchmark on your laptop isn't your production server. Use the numbers to **compare**, not to predict exact times.
 
 > 🏆 **Golden Rule:** **Measure before, change one thing, measure after.** Trust the plan and the blocks touched first, and the milliseconds second.
+
+
+
+
+## ⚠️ 150. Downsides of Indexes
+
+**What it does:** Shows what indexes **cost**: slower writes, extra disk space, ongoing maintenance, and indexes that are never used.
+**Why it is used:** Indexes make reads faster, so the temptation is to add them everywhere. Every one is a tax you pay on **every write**.
+**When to use it:** Before adding an index, and whenever a table feels slow to write to.
+
+**Analogy:** Each extra **tab on a binder** helps you find pages quickly, but every time you add a page, you must update every tab's list. A binder with 30 tabs is slow to file into.
+
+### Cost 1: slower writes
+Create two identical tables, one plain and one with three indexes, and time the same bulk insert:
+```sql
+\timing on
+
+CREATE TABLE ins_plain (id INT, name TEXT, country TEXT);
+CREATE TABLE ins_indexed (id INT, name TEXT, country TEXT);
+
+CREATE INDEX ON ins_indexed (id);
+CREATE INDEX ON ins_indexed (name);
+CREATE INDEX ON ins_indexed (country);
+
+INSERT INTO ins_plain
+SELECT g, 'user' || g, 'c' || (g % 5) FROM generate_series(1, 200000) AS g;
+
+INSERT INTO ins_indexed
+SELECT g, 'user' || g, 'c' || (g % 5) FROM generate_series(1, 200000) AS g;
+```
+**Output (your times will differ):**
+```
+CREATE TABLE
+CREATE TABLE
+CREATE INDEX
+CREATE INDEX
+CREATE INDEX
+INSERT 0 200000
+Time: xxx.xxx ms
+INSERT 0 200000
+Time: x,xxx.xxx ms
+```
+The indexed table is typically **several times slower** for the same insert, because each row is also written into three trees. `UPDATE` and `DELETE` pay too.
+
+### Cost 2: disk space
+```sql
+SELECT
+  pg_size_pretty(pg_relation_size('ins_indexed')) AS table_size,
+  pg_size_pretty(pg_indexes_size('ins_indexed')) AS indexes_size;
+```
+**Output (roughly, yours may differ):**
+```
+ table_size | indexes_size
+------------+--------------
+ 10 MB      | 11 MB
+(1 row)
+```
+Here the three indexes take **about as much space as the table itself**. They're also loaded into memory, competing with table data.
+
+### Cost 3: some indexes are never used
+**Low-selectivity columns** (few distinct values) don't help:
+```sql
+CREATE TABLE lowsel AS
+SELECT g AS id, (g % 2 = 0) AS is_even FROM generate_series(1, 100000) AS g;
+
+CREATE INDEX ON lowsel (is_even);
+ANALYZE lowsel;
+
+EXPLAIN SELECT * FROM lowsel WHERE is_even;
+```
+**Output (the planner chooses this, so yours should match):**
+```
+ Seq Scan on lowsel  (cost=... rows=5xxxx width=...)
+   Filter: is_even
+```
+Half the table matches, so jumping around through an index would be slower than one straight read. The index is built, paid for on every write, and **ignored**.
+
+### Find indexes that aren't used
+```sql
+SELECT
+  relname AS table_name,
+  indexrelname AS index_name,
+  idx_scan AS times_used,
+  pg_size_pretty(pg_relation_size(indexrelid)) AS size
+FROM pg_stat_user_indexes
+ORDER BY idx_scan, pg_relation_size(indexrelid) DESC
+LIMIT 5;
+```
+**Output (yours will show your own indexes):**
+```
+ table_name |      index_name       | times_used | size
+------------+-----------------------+------------+--------
+ lowsel     | lowsel_is_even_idx    |          0 | 696 kB
+ ins_indexed| ins_indexed_country_idx|         0 | 1432 kB
+ ...
+```
+`times_used = 0` counts scans since the statistics were last reset, so check on a database that's been running real traffic. **Don't drop indexes that enforce a `UNIQUE` or `PRIMARY KEY` rule** (topic 152), even if they're never scanned.
+
+### Cost 4: upkeep
+| Cost | Detail |
+|---|---|
+| **Bloat** | Updates and deletes leave dead index entries until `VACUUM` (topic 144) |
+| **Rebuilds** | A bloated index can be rebuilt with `REINDEX INDEX name;` |
+| **More plans** | The planner has more choices to weigh |
+| **Slower updates to indexed columns** | Updating an indexed column forces new index entries |
+
+### When **not** to add an index
+| Situation | Why |
+|---|---|
+| A tiny table | One block is cheaper to scan |
+| A column with very few distinct values (a boolean, a status) | The index rarely beats a scan |
+| A write-heavy table with rare reads | You pay the cost, and get little back |
+| A column you never filter, join, or sort by | Nothing will use it |
+| A query that returns most of the table | A scan is the cheapest read |
+
+### When an index is worth it
+| Situation | Why |
+|---|---|
+| Lookups of **a few rows** in a **big** table | The index turns a full scan into a handful of reads |
+| Foreign key columns used in joins (topic 130) | Joins and cascading deletes need them |
+| `ORDER BY ... LIMIT` on an indexed column | The index is already sorted |
+
+### Clean up
+```sql
+DROP TABLE IF EXISTS ins_plain, ins_indexed, lowsel;
+```
+**Output:**
+```
+DROP TABLE
+```
+
+> ⚠️ **Warning:** **Every index is paid for on every `INSERT`, `UPDATE`, and `DELETE`.** Ten indexes means ten extra writes per change.
+
+> ⚠️ **Warning:** The planner decides whether an index is used. Check the plan with `EXPLAIN` instead of assuming (topic 146).
+
+> ⚠️ **Warning:** Dropping an index on a busy table can briefly block queries. `DROP INDEX CONCURRENTLY` avoids that.
+
+> 🏆 **Golden Rule:** **Index for a measured read problem, and review them regularly.** An index that's never used is pure cost.
