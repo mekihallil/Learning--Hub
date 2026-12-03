@@ -394,3 +394,129 @@ DROP TABLE
 > ⚠️ **Warning:** `rows=` is an estimate **per loop**. Inside a nested loop, multiply by `loops=` to get the total.
 
 > 🏆 **Golden Rule:** **When a query is slow, look for the node where estimated rows and actual rows stop agreeing.** That's where the planner got confused.
+
+
+
+
+## 🧭 156. Developing an Intuitive Understanding of Cost
+
+**What it does:** Builds a **feel for what "cost" means**: a number the planner assigns to a plan, using a few small prices for the basic things Postgres does (reading a block, handling a row, running an operator).
+**Why it is used:** The planner picks the **lowest-cost** plan. If you understand the prices, you can predict which plan wins and why.
+**When to use it:** When reading `cost=` in any plan, or wondering why Postgres chose one plan over another.
+
+**Analogy:** **Shopping with a price list.** Bread costs 1, a taxi ride costs 4, and a small errand costs a few cents. The planner adds up each plan's shopping list and buys the cheapest.
+
+### The price list
+```sql
+SHOW seq_page_cost;
+SHOW random_page_cost;
+SHOW cpu_tuple_cost;
+SHOW cpu_index_tuple_cost;
+SHOW cpu_operator_cost;
+```
+**Output (the defaults):**
+```
+ seq_page_cost
+---------------
+ 1
+ random_page_cost
+------------------
+ 4
+ cpu_tuple_cost
+----------------
+ 0.01
+ cpu_index_tuple_cost
+----------------------
+ 0.005
+ cpu_operator_cost
+-------------------
+ 0.0025
+```
+| Setting | Default | Charged for |
+|---|---|---|
+| `seq_page_cost` | **1.0** | Reading one block **in order** |
+| `random_page_cost` | **4.0** | Reading one block **at random** |
+| `cpu_tuple_cost` | **0.01** | Handling one row |
+| `cpu_index_tuple_cost` | **0.005** | Handling one index entry |
+| `cpu_operator_cost` | **0.0025** | One operator or function call (`=`, `+`, `>`) |
+
+**The unit of cost is "one sequential block read."** Everything else is priced relative to it.
+
+### The intuitions
+| Intuition | Why |
+|---|---|
+| A **random** read costs **4x** a sequential one | Disks (and caches) favor reading in order |
+| Handling a row costs **1%** of a block read | CPU is cheap per row, but there can be millions |
+| A filter test costs **a quarter** of that | `0.0025` per test |
+| So rows add up **faster than you'd think** | 100,000 rows x 0.0125 = 1,250 |
+
+### Our table, by cost
+```sql
+EXPLAIN SELECT * FROM plan_demo;
+```
+**Output:**
+```
+ Seq Scan on plan_demo  (cost=0.00..1443.00 rows=100000 width=8)
+```
+```sql
+EXPLAIN SELECT * FROM plan_demo WHERE bucket = 7;
+```
+**Output:**
+```
+ Seq Scan on plan_demo  (cost=0.00..1693.00 rows=1000 width=8)
+```
+**Where the 1,693 goes:**
+
+| Part | Cost | Share |
+|---|---|---|
+| 443 blocks, read in order | 443 | 26% |
+| 100,000 rows handled | 1,000 | 59% |
+| 100,000 filter tests | 250 | 15% |
+
+Even a plain full scan is **mostly CPU per row**, not disk. That's why wide or narrow rows, and the number of filters, change the cost.
+
+### Cost ladder (for this table)
+| Query | Plan | Cost |
+|---|---|---|
+| `SELECT * ... LIMIT 5` | Seq Scan with a `Limit` | about **0.07** |
+| `SELECT * ...` (all rows) | Seq Scan | **1,443** |
+| `... WHERE bucket = 7` | Seq Scan with one filter | **1,693** |
+| `... WHERE bucket = 7 AND id < 500` | Seq Scan with two filters | **1,943** |
+
+Each extra filter adds `100000 x 0.0025 = 250`.
+
+### Cost is relative, not milliseconds
+| Fact | Meaning |
+|---|---|
+| A plan with cost 1,000 isn't "1,000 ms" | Cost is only for **comparing plans on the same server** |
+| Doubling the cost doesn't double the time | Caches, hardware, and concurrency all interfere |
+| The planner is **estimating** | It never ran the plan |
+
+### The prices can be tuned
+```sql
+SET random_page_cost = 1.1;
+SHOW random_page_cost;
+```
+**Output:**
+```
+SET
+ random_page_cost
+------------------
+ 1.1
+```
+Fast SSDs make random reads almost as cheap as sequential ones, so many servers lower `random_page_cost` to about `1.1`, which makes index scans look more attractive. Put it back with:
+```sql
+RESET random_page_cost;
+```
+**Output:**
+```
+RESET
+```
+
+> ⚠️ **Warning:** **Don't compare costs from different servers or different settings.** They're only meaningful against each other, inside one plan comparison.
+
+> ⚠️ **Warning:** Changing the price list changes **every** plan. Test any change to cost settings on realistic data before using it in production.
+
+> ⚠️ **Warning:** The prices are a **model**. A table that's fully cached in memory is faster than the model predicts, and a cold one is slower.
+
+> 🏆 **Golden Rule:** **Cost = blocks read + rows handled + operators run, each at a fixed price.** The planner just adds up each plan and picks the smallest total.
