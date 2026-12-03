@@ -897,3 +897,104 @@ The **actual time** also has two parts: when the first row was ready, then when 
 > ⚠️ **Warning:** The planner picks plans using the `LIMIT` too. The same query can get a **different plan** with and without `LIMIT`.
 
 > 🏆 **Golden Rule:** **The first number is "time to first row," and the second is "time to last row."** Streaming nodes start fast, blocking nodes start slow, and `LIMIT` only helps the streaming kind.
+
+
+
+
+
+## ⬆️ 160. Costs Flow Up
+
+**What it does:** Shows that in a plan **tree**, each parent's cost **includes** its children's costs. The numbers grow from the bottom to the top, and the top node's total is the whole query's estimated cost.
+**Why it is used:** To find the **expensive part** of a plan, you compare a node with its child. The **jump** between them is the work that node adds.
+**When to use it:** Reading any multi-step plan.
+
+**Analogy:** A **relay race.** Each runner's finishing time includes every previous runner's leg, so the **last** time is the whole race. To see how long one runner took, subtract the previous runner's time.
+
+### A three-level plan
+```sql
+EXPLAIN SELECT bucket, COUNT(*) FROM plan_demo GROUP BY bucket ORDER BY bucket;
+```
+**Output:**
+```
+ Sort  (cost=1947.32..1947.57 rows=100 width=12)
+   Sort Key: bucket
+   ->  HashAggregate  (cost=1943.00..1944.00 rows=100 width=12)
+         Group Key: bucket
+         ->  Seq Scan on plan_demo  (cost=0.00..1443.00 rows=100000 width=4)
+```
+
+### Read it bottom to top
+| Node | Total cost | Work this node added |
+|---|---|---|
+| `Seq Scan` | **1443.00** | 1443.00 (its own: reading and handling all rows) |
+| `HashAggregate` | **1944.00** | 1944.00 - 1443.00 = **501.00** |
+| `Sort` | **1947.57** | 1947.57 - 1944.00 = **3.57** |
+
+The **top** number, `1947.57`, is the estimated cost of the **whole query**.
+
+### Why each parent includes its child
+```
+HashAggregate startup = child total (1443.00) + 250 + 250 = 1943.00
+HashAggregate total   = 1943.00 + 100 groups x 0.01       = 1944.00
+
+Sort startup = child total (1944.00) + comparisons         = 1947.32
+Sort total   = 1947.32 + 100 rows x 0.0025                 = 1947.57
+```
+The sorting comparisons come to `2 x 0.0025 x 100 x log2(100)`, or about **3.32**. Every parent **starts from its child's total**, since it can't begin until the child has delivered everything.
+
+### Costs flow up, not down
+| Direction | What travels |
+|---|---|
+| **Rows** | Flow **up**: the scan hands rows to the aggregate, which hands groups to the sort |
+| **Costs** | Add up **as they flow up** |
+| **Row counts** shrink | 100,000 rows become 100 groups. Later nodes are **cheaper per node**, because they handle fewer rows |
+
+### The one exception: `Limit`
+```sql
+EXPLAIN SELECT bucket, COUNT(*) FROM plan_demo GROUP BY bucket LIMIT 1;
+```
+**Output:**
+```
+ Limit  (cost=1943.00..1943.01 rows=1 width=12)
+   ->  HashAggregate  (cost=1943.00..1944.00 rows=100 width=12)
+```
+The parent's total (**1943.01**) is **smaller** than the child's (**1944.00**), because `Limit` only needs a fraction of the child's run (topic 159).
+
+### Finding the expensive node
+| Step | Look for |
+|---|---|
+| 1 | The top node's total: the whole query's estimate |
+| 2 | Go **down** the tree, and find the node where the cost **jumps the most** from its child |
+| 3 | That node's own work is what to reduce (a sort, a hash, a scan) |
+
+In the plan above the **`HashAggregate`** adds 501, far more than the `Sort`'s 3.57, so a faster query would come from handling fewer rows into the aggregate, not from the sort.
+
+### `EXPLAIN ANALYZE` times flow up too
+```sql
+EXPLAIN ANALYZE SELECT bucket, COUNT(*) FROM plan_demo GROUP BY bucket ORDER BY bucket;
+```
+**Output (times will differ):**
+```
+ Sort  (cost=1947.32..1947.57 rows=100 width=12) (actual time=xx.xxx..xx.xxx rows=100 loops=1)
+   ->  HashAggregate  (cost=... ) (actual time=xx.xxx..xx.xxx rows=100 loops=1)
+         ->  Seq Scan on plan_demo  (cost=... ) (actual time=0.0xx..x.xxx rows=100000 loops=1)
+```
+Each parent's `actual time` also **includes** its children. The parent's last time is always at least the child's.
+
+### A gotcha: `loops`
+Inside a nested loop, a child may run many times. Its `actual time` and `rows` are **per loop**, so multiply by `loops=` to get the total.
+
+### Totals at a glance
+| | Where the number is |
+|---|---|
+| Cost of the whole query | The **top** node's total |
+| Cost of one step | That node's total **minus** its child's total |
+| Time of one step | Same subtraction on `actual time` (and multiply by `loops`) |
+
+> ⚠️ **Warning:** **Don't add up every node's cost** to get the query's cost. That counts children again and again. The top node is already the sum.
+
+> ⚠️ **Warning:** With several children (like a join), the parent includes **all** of them, so the work it adds is its total minus the **sum** of its children's totals.
+
+> ⚠️ **Warning:** A parent with a **lower** total than its child is normal under a `Limit`, and anywhere a node stops early.
+
+> 🏆 **Golden Rule:** **The top number is the whole query, and the work at each step is the jump from its child.** Find the biggest jump, and fix that node.
