@@ -787,3 +787,113 @@ DROP FUNCTION
 > ⚠️ **Warning:** Set `COST` only to a value you've reasoned about. A wrong number makes plans worse, not better.
 
 > 🏆 **Golden Rule:** **Cost isn't only blocks and rows.** Expensive functions, sorts that spill, and cost settings all move the number, so check which part of the formula changed.
+
+
+
+
+## ⏱️ 159. Startup vs Total Costs
+
+**What it does:** Explains the **two numbers** in `cost=0.00..1693.00`. The first is the **startup cost** (work before the **first** row can come out), and the second is the **total cost** (work to return **all** rows).
+**Why it is used:** They show whether a node **streams** rows (cheap to start) or must finish everything first (expensive to start). That decides how well `LIMIT` helps.
+**When to use it:** Reading any plan, and understanding why `LIMIT 1` is instant on one query and slow on another.
+
+**Analogy:** A **bakery**. A baker who hands you rolls **as they come out of the oven** has a tiny startup cost. A baker who must **bake the whole batch** before giving you any has a big startup cost, even if you only want one roll.
+
+### What the two numbers mean
+```
+cost=  1943.00  ..  1944.00
+       startup      total
+       (first row)  (all rows)
+```
+| | Startup cost | Total cost |
+|---|---|---|
+| **Means** | Work before the first row is ready | Work to produce every row |
+| **Always** | Less than or equal to the total | Greater than or equal to the startup |
+
+### Streaming nodes: startup near zero
+```sql
+EXPLAIN SELECT * FROM plan_demo;
+```
+**Output:**
+```
+ Seq Scan on plan_demo  (cost=0.00..1443.00 rows=100000 width=8)
+```
+A sequential scan can return the first row **immediately**, so startup is `0.00`.
+
+### Blocking nodes: startup is almost the whole cost
+```sql
+EXPLAIN SELECT bucket, COUNT(*) FROM plan_demo GROUP BY bucket;
+```
+**Output:**
+```
+ HashAggregate  (cost=1943.00..1944.00 rows=100 width=12)
+   Group Key: bucket
+   ->  Seq Scan on plan_demo  (cost=0.00..1443.00 rows=100000 width=4)
+```
+Startup is **1943**, and the total is **1944**. Postgres can't output a single group until it has read **every** row, because any row might belong to any group.
+
+| Node | Startup | Why |
+|---|---|---|
+| `Seq Scan` | about **0** | Streams rows as it reads |
+| `Index Scan` | **small** (descending the tree, such as 0.29) | Streams rows in index order |
+| `Sort` | **High** | Must read and sort **all** input before the first row |
+| `HashAggregate` | **High** | Must read all input first |
+| `Hash Join` | **High** (builds a hash table first) | Must read one whole side first |
+
+### `LIMIT` takes a fraction of the work
+`Limit` estimates how much of the child's **run** cost it needs:
+```
+limit cost = startup + (total - startup) x (rows wanted / rows available)
+```
+**On a streaming node:**
+```sql
+EXPLAIN SELECT * FROM plan_demo LIMIT 1;
+```
+**Output:**
+```
+ Limit  (cost=0.00..0.01 rows=1 width=8)
+   ->  Seq Scan on plan_demo  (cost=0.00..1443.00 rows=100000 width=8)
+```
+`0 + 1443 x (1 / 100000) = 0.01443`, so about **0.01**. It reads **one row** and stops.
+
+**On a blocking node:**
+```sql
+EXPLAIN SELECT bucket, COUNT(*) FROM plan_demo GROUP BY bucket LIMIT 1;
+```
+**Output:**
+```
+ Limit  (cost=1943.00..1943.01 rows=1 width=12)
+   ->  HashAggregate  (cost=1943.00..1944.00 rows=100 width=12)
+         Group Key: bucket
+         ->  Seq Scan on plan_demo  (cost=0.00..1443.00 rows=100000 width=4)
+```
+`1943 + (1944 - 1943) x (1 / 100) = 1943.01`. Asking for **one** group still costs **1943**, because the whole table must be read before any group exists.
+
+### The comparison
+| Query | Cost | Why |
+|---|---|---|
+| `SELECT * FROM plan_demo LIMIT 1` | **0.01** | The first row streams straight out |
+| `... GROUP BY bucket LIMIT 1` | **1943.01** | Everything must be processed first |
+
+### Startup cost in `EXPLAIN ANALYZE`
+```sql
+EXPLAIN ANALYZE SELECT bucket, COUNT(*) FROM plan_demo GROUP BY bucket;
+```
+**Output (times will differ):**
+```
+ HashAggregate  (cost=1943.00..1944.00 rows=100 width=12) (actual time=xx.xxx..xx.xxx rows=100 loops=1)
+```
+The **actual time** also has two parts: when the first row was ready, then when the last row was done. For a `HashAggregate` they're almost the same.
+
+### Why you care
+| Situation | What to do |
+|---|---|
+| An interactive page shows "the first 20 rows" | Prefer plans with a **low startup cost**, such as an index in the `ORDER BY` order |
+| A report needs all the rows | **Total** cost matters most |
+| `ORDER BY ... LIMIT 10` is slow | A sort has high startup. An index that matches the order can remove it |
+
+> ⚠️ **Warning:** **`LIMIT` doesn't always make a query cheap.** If the node beneath it is blocking (a sort or an aggregate), the whole input is still processed.
+
+> ⚠️ **Warning:** The planner picks plans using the `LIMIT` too. The same query can get a **different plan** with and without `LIMIT`.
+
+> 🏆 **Golden Rule:** **The first number is "time to first row," and the second is "time to last row."** Streaming nodes start fast, blocking nodes start slow, and `LIMIT` only helps the streaming kind.
