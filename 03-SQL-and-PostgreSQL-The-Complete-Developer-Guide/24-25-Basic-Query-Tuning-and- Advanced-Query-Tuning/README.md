@@ -676,3 +676,114 @@ Seq scans and simple aggregates are exact. Treat the rest as "close enough to re
 > ⚠️ **Warning:** Your row estimate for a filtered query may differ by a few rows from mine. The **cost** only changes if the table's block count differs.
 
 > 🏆 **Golden Rule:** **Seq scan cost = blocks + 0.01 per row + 0.0025 per row per filter.** If you can predict the number, you understand the plan.
+
+
+
+
+
+## ➕ 158. A Touch More on Costs
+
+**What it does:** Covers what else feeds into a cost: **expensive functions**, **sorting**, **settings that change plans** (`work_mem`, `enable_*`), and the cost knobs you can adjust.
+**Why it is used:** Not everything costs `0.0025`. A slow function can swamp the whole plan, and some settings flip the planner's decision without any change to your query.
+**When to use it:** When a plan's cost looks higher than the formula in topic 157 predicts.
+
+**Analogy:** The price list from topic 156 covers **groceries**. This topic covers the **special items**: a service that costs far more than a loaf of bread, and the "storage fee" when you run out of shelf space.
+
+### Costs of other operations
+| Operation | What it costs |
+|---|---|
+| Built-in operator (`=`, `+`, `<`) | `cpu_operator_cost` x 1 = 0.0025 |
+| A function you write (plpgsql and similar) | `cpu_operator_cost` x the function's **COST** (default **100**) |
+| Hashing or comparing grouping columns | 0.0025 per row, per column |
+| Sorting `N` rows | Roughly `2 x 0.0025 x N x log2(N)` in comparisons |
+| Reading a block at random | `random_page_cost` = 4.0 |
+
+### Experiment: a function is expensive by default
+```sql
+CREATE FUNCTION slow_check(n integer) RETURNS boolean
+LANGUAGE plpgsql
+AS $$ BEGIN RETURN n = 7; END $$;
+```
+**Output:**
+```
+CREATE FUNCTION
+```
+```sql
+EXPLAIN SELECT * FROM plan_demo WHERE slow_check(bucket);
+```
+**Output:**
+```
+ Seq Scan on plan_demo  (cost=0.00..26443.00 rows=33333 width=8)
+   Filter: slow_check(bucket)
+```
+**The arithmetic:**
+```
+443  +  100000 x 0.01  +  100000 x (0.0025 x 100)
+=  443  +  1000  +  25000   =   26443.00
+```
+A plpgsql function is assumed to cost **100 operators per call**, so the filter alone costs 25,000. That's about 15 times the plain scan.
+
+**Tell Postgres the function is cheap:**
+```sql
+ALTER FUNCTION slow_check(integer) COST 1;
+
+EXPLAIN SELECT * FROM plan_demo WHERE slow_check(bucket);
+```
+**Output:**
+```
+ALTER FUNCTION
+ Seq Scan on plan_demo  (cost=0.00..1693.00 rows=33333 width=8)
+   Filter: slow_check(bucket)
+```
+Back to `1693.00`, the same as a built-in operator.
+
+### Notice `rows=33333`
+Postgres knows nothing about what your function returns, so it guesses that **one third** of the rows pass (100,000 x 0.3333). That's a built-in default, and it's a common source of the estimate mismatches in topic 155.
+
+### Quals run cheapest first
+With several conditions, the planner orders them so **cheap tests run first**, hoping to skip the expensive ones. Giving expensive functions a realistic `COST` helps it choose well.
+
+### Sorting costs more than scanning
+```sql
+EXPLAIN SELECT * FROM plan_demo ORDER BY bucket;
+```
+**Output (the exact numbers depend on `work_mem` and the version):**
+```
+ Sort  (cost=9xxx.xx..9xxx.xx rows=100000 width=8)
+   Sort Key: bucket
+   ->  Seq Scan on plan_demo  (cost=0.00..1443.00 rows=100000 width=8)
+```
+Sorting **all** rows costs several times the scan beneath it, because of the `N log N` comparisons. If the sort doesn't fit in `work_mem`, it spills to disk and costs more still.
+
+### Settings that change plans
+| Setting | Effect |
+|---|---|
+| `work_mem` (default **4MB**) | Memory for each sort or hash. Too small, and Postgres spills to disk or chooses a different plan |
+| `effective_cache_size` | Tells the planner how much data is likely cached, which makes index scans look cheaper |
+| `random_page_cost` | Lower it (about 1.1) on SSDs |
+| `enable_seqscan`, `enable_indexscan`, `enable_hashjoin`, ... | Switch plan types **off** to see the alternative |
+
+**See the second-best plan (diagnosis only):**
+```sql
+SET enable_seqscan = off;
+EXPLAIN SELECT * FROM plan_demo WHERE bucket = 7;
+RESET enable_seqscan;
+```
+With no index on `bucket`, Postgres still has to scan the table. The plan is a `Seq Scan` marked as disabled. Once an index exists (topic 161), this trick shows the cost of the **plan the planner rejected**.
+
+### Clean up
+```sql
+DROP FUNCTION slow_check(integer);
+```
+**Output:**
+```
+DROP FUNCTION
+```
+
+> ⚠️ **Warning:** **Never leave `enable_*` switched off in production.** They're for experiments. A plan that's wrong today may be right tomorrow when the data changes.
+
+> ⚠️ **Warning:** A user-defined function in a `WHERE` clause can **prevent index use** and distort estimates. Prefer plain expressions where you can.
+
+> ⚠️ **Warning:** Set `COST` only to a value you've reasoned about. A wrong number makes plans worse, not better.
+
+> 🏆 **Golden Rule:** **Cost isn't only blocks and rows.** Expensive functions, sorts that spill, and cost settings all move the number, so check which part of the formula changed.
