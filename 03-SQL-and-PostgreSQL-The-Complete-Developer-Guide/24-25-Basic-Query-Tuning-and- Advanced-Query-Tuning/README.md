@@ -520,3 +520,159 @@ RESET
 > ⚠️ **Warning:** The prices are a **model**. A table that's fully cached in memory is faster than the model predicts, and a cold one is slower.
 
 > 🏆 **Golden Rule:** **Cost = blocks read + rows handled + operators run, each at a fixed price.** The planner just adds up each plan and picks the smallest total.
+
+
+
+
+## 🧮 157. Calculating Cost by Hand
+
+**What it does:** Shows how to **compute a sequential scan's cost yourself** from three numbers (blocks, rows, filters), and check it against `EXPLAIN`. It also works out a `HashAggregate`.
+**Why it is used:** When you can reproduce the planner's number, you understand exactly what it's charging for, and you can predict the effect of a change before running it.
+**When to use it:** To build trust in `EXPLAIN`, and to answer "why is this plan so expensive?"
+
+**Analogy:** **Checking the restaurant's bill yourself.** Add up each dish and the tax. If your total matches the bill, you know exactly what you paid for.
+
+### The formula for a sequential scan
+```
+cost = blocks   x seq_page_cost            (reading the table)
+     + rows     x cpu_tuple_cost           (handling each row)
+     + rows     x cpu_operator_cost x Q    (testing Q filter conditions)
+```
+### Step 1: get the two table numbers
+```sql
+SELECT relpages, reltuples::bigint AS reltuples
+FROM pg_class WHERE relname = 'plan_demo';
+```
+**Output:**
+```
+ relpages | reltuples
+----------+-----------
+      443 |    100000
+(1 row)
+```
+### Step 2: three worked examples
+**No filter** (`Q = 0`):
+```
+443 x 1.0  +  100000 x 0.01  =  443 + 1000  =  1443.00
+```
+```sql
+EXPLAIN SELECT * FROM plan_demo;
+```
+**Output:**
+```
+ Seq Scan on plan_demo  (cost=0.00..1443.00 rows=100000 width=8)
+```
+**One filter** (`Q = 1`):
+```
+1443 + 100000 x 0.0025  =  1443 + 250  =  1693.00
+```
+```sql
+EXPLAIN SELECT * FROM plan_demo WHERE bucket = 7;
+```
+**Output:**
+```
+ Seq Scan on plan_demo  (cost=0.00..1693.00 rows=1000 width=8)
+```
+**Two filters** (`Q = 2`):
+```
+1443 + 2 x 250  =  1943.00
+```
+```sql
+EXPLAIN SELECT * FROM plan_demo WHERE bucket = 7 AND id < 500;
+```
+**Output (the row estimate may differ slightly):**
+```
+ Seq Scan on plan_demo  (cost=0.00..1943.00 rows=5 width=8)
+   Filter: ((id < 500) AND (bucket = 7))
+```
+All three match. ✅
+
+### Let SQL do the arithmetic
+```sql
+SELECT
+  relpages,
+  reltuples::bigint AS reltuples,
+  ROUND((relpages * 1.0 + reltuples * 0.01 + reltuples * 0.0025)::numeric, 2) AS seq_scan_cost
+FROM pg_class
+WHERE relname = 'plan_demo';
+```
+**Output:**
+```
+ relpages | reltuples | seq_scan_cost
+----------+-----------+---------------
+      443 |    100000 |       1693.00
+(1 row)
+```
+
+### The other two numbers in the plan
+| Number | How it's worked out | Our example |
+|---|---|---|
+| `rows=` | `reltuples x selectivity` | `100000 x 0.01 = 1000` |
+| `width=` | Sum of the **selected** column sizes | `id` (4) + `bucket` (4) = **8**. Selecting only `bucket` gives **4** |
+
+### Change a price and predict the answer
+**Row handling costs double:**
+```sql
+SET cpu_tuple_cost = 0.02;
+EXPLAIN SELECT * FROM plan_demo;
+```
+**Prediction:** `443 + 100000 x 0.02 = 2443.00`
+**Output:**
+```
+SET
+ Seq Scan on plan_demo  (cost=0.00..2443.00 rows=100000 width=8)
+```
+```sql
+RESET cpu_tuple_cost;
+```
+**Block reads cost double:**
+```sql
+SET seq_page_cost = 2;
+EXPLAIN SELECT * FROM plan_demo;
+```
+**Prediction:** `443 x 2 + 1000 = 1886.00`
+**Output:**
+```
+SET
+ Seq Scan on plan_demo  (cost=0.00..1886.00 rows=100000 width=8)
+```
+```sql
+RESET seq_page_cost;
+```
+Predicting the new number correctly means you understand the formula.
+
+### A `HashAggregate` by hand
+```sql
+EXPLAIN SELECT bucket, COUNT(*) FROM plan_demo GROUP BY bucket;
+```
+**Output:**
+```
+ HashAggregate  (cost=1943.00..1944.00 rows=100 width=12)
+   Group Key: bucket
+   ->  Seq Scan on plan_demo  (cost=0.00..1443.00 rows=100000 width=4)
+```
+| Step | Cost |
+|---|---|
+| Child scan (all rows, no filter) | 1443.00 |
+| Hash each row's group key: `100000 x 0.0025` | + 250 |
+| Run `COUNT` on each row: `100000 x 0.0025` | + 250 |
+| **Startup cost** | **1943.00** |
+| Output the groups: `100 x 0.01` | + 1 |
+| **Total cost** | **1944.00** |
+
+### What's harder to do by hand
+| Plan | Why |
+|---|---|
+| **Index scans** | They depend on index size, tree height, and how well the table's order matches the index (correlation) |
+| **Joins** | They depend on row estimates from both sides |
+| **Sorts that spill to disk** | They depend on `work_mem` |
+
+Seq scans and simple aggregates are exact. Treat the rest as "close enough to reason about."
+
+> ⚠️ **Warning:** Postgres uses the **current size** of the table file, not only the stored `relpages`, so after big inserts the cost can change even before the next `ANALYZE`.
+
+> ⚠️ **Warning:** `SET` only affects your **current session**. Always `RESET` after an experiment, so your later plans aren't confusing.
+
+> ⚠️ **Warning:** Your row estimate for a filtered query may differ by a few rows from mine. The **cost** only changes if the table's block count differs.
+
+> 🏆 **Golden Rule:** **Seq scan cost = blocks + 0.01 per row + 0.0025 per row per filter.** If you can predict the number, you understand the plan.
