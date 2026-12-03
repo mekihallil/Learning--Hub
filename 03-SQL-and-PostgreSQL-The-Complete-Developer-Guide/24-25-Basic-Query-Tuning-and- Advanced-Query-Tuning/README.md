@@ -998,3 +998,145 @@ Inside a nested loop, a child may run many times. Its `actual time` and `rows` a
 > ⚠️ **Warning:** A parent with a **lower** total than its child is normal under a `Limit`, and anywhere a node stops early.
 
 > 🏆 **Golden Rule:** **The top number is the whole query, and the work at each step is the jump from its child.** Find the biggest jump, and fix that node.
+
+
+
+
+
+## 🙋 161. Use My Index!
+
+**What it does:** A troubleshooting guide for the most common frustration: **you created an index, but Postgres still scans the whole table**. It lists the usual reasons and how to prove which one applies.
+**Why it is used:** Postgres picks plans by **cost**, not by whether an index exists. An index is only used when it's the **cheapest** way, and some queries can't use it at all.
+**When to use it:** Any time `EXPLAIN` shows `Seq Scan` after you added an index.
+
+**Analogy:** Giving a traveler a **shortcut** that they ignore. Either the shortcut doesn't lead where they're going, or the main road is actually quicker for this trip.
+
+### Create an index to test with
+```sql
+CREATE INDEX plan_demo_id_idx ON plan_demo (id);
+ANALYZE plan_demo;
+```
+**Output:**
+```
+CREATE INDEX
+ANALYZE
+```
+
+### It works when the query matches
+```sql
+EXPLAIN SELECT * FROM plan_demo WHERE id = 5;
+```
+**Output:**
+```
+ Index Scan using plan_demo_id_idx on plan_demo  (cost=0.29..8.31 rows=1 width=8)
+   Index Cond: (id = 5)
+```
+The cost drops from **1693** to about **8**.
+
+### Reason 1: the column is wrapped in a calculation
+```sql
+EXPLAIN SELECT * FROM plan_demo WHERE id + 0 = 5;
+```
+**Output (the row estimate is a flat default):**
+```
+ Seq Scan on plan_demo  (cost=0.00..1943.00 rows=500 width=8)
+   Filter: ((id + 0) = 5)
+```
+The index is sorted by `id`, not by `id + 0` (topic 147). **Fix:** keep the bare column on one side, and move the math to the other (`WHERE id = 5 - 0`), or build an **expression index**.
+
+### Reason 2: a cast on the column
+```sql
+EXPLAIN SELECT * FROM plan_demo WHERE id::text = '5';
+```
+**Output (shape):**
+```
+ Seq Scan on plan_demo  (cost=... rows=... width=8)
+   Filter: ((id)::text = '5'::text)
+```
+**Fix:** compare in the column's own type (`WHERE id = 5`).
+
+### Reason 3: too many rows match
+```sql
+EXPLAIN SELECT * FROM plan_demo WHERE id > 5;
+```
+**Output (the estimate may differ by a few rows):**
+```
+ Seq Scan on plan_demo  (cost=0.00..1693.00 rows=99995 width=8)
+   Filter: (id > 5)
+```
+Almost the whole table qualifies, so **one straight read is cheaper than 99,995 index lookups**. That's correct behavior, not a bug.
+
+**Prove it by forcing the index (diagnosis only):**
+```sql
+SET enable_seqscan = off;
+EXPLAIN SELECT * FROM plan_demo WHERE id > 5;
+RESET enable_seqscan;
+```
+**Output (shape):**
+```
+SET
+ Index Scan using plan_demo_id_idx on plan_demo  (cost=0.29..3xxx.xx rows=99995 width=8)
+   Index Cond: (id > 5)
+RESET
+```
+The forced plan costs **well above 1693**, which is why the planner said no. Use this trick to **learn** why an index lost, never to fix a query in production.
+
+### Reason 4: an index is used, but every block is still read
+```sql
+CREATE INDEX plan_demo_bucket_idx ON plan_demo (bucket);
+ANALYZE plan_demo;
+
+EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM plan_demo WHERE bucket = 7;
+```
+**Output (costs and times will differ, but the shape should match):**
+```
+ Bitmap Heap Scan on plan_demo  (cost=xx.xx..4xx.xx rows=1000 width=8) (actual time=... rows=1000 loops=1)
+   Recheck Cond: (bucket = 7)
+   Heap Blocks: exact=443
+   ->  Bitmap Index Scan on plan_demo_bucket_idx  (cost=0.00..xx.xx rows=1000 width=0) (actual ... rows=1000 loops=1)
+         Index Cond: (bucket = 7)
+```
+The index **was** used, and it still touched **all 443 blocks**: `bucket = 7` appears every 100 rows, so matching rows sit in **every** block. The plan is cheaper than a full scan because it only handles 1,000 rows, but an index doesn't always mean **fewer blocks**.
+
+### The troubleshooting checklist
+| Check | Question | Fix |
+|---|---|---|
+| **1. Statistics** | Is `ANALYZE` recent? | `ANALYZE table;` |
+| **2. Expression** | Is the column wrapped in a function, a cast, or math? | Compare the bare column, or index the expression |
+| **3. Selectivity** | Do many rows match? | Nothing. A scan is right |
+| **4. Table size** | Is the table tiny? | Nothing. One block is cheapest |
+| **5. Wildcard** | Does `LIKE '%abc'` start with a wildcard? | Use `LIKE 'abc%'`, or a trigram index (`pg_trgm`) |
+| **6. Column order** | Is it a multi-column index, and you filter on the **second** column only? | Add an index that starts with that column |
+| **7. Types** | Do the column and the value have the same type? | Cast the **value**, not the column |
+| **8. Cost settings** | Are `random_page_cost` or `effective_cache_size` unrealistic for your hardware? | Tune them, and test carefully |
+| **9. Different plan** | Is `Bitmap Heap Scan` showing instead of `Index Scan`? | Often correct. Compare the costs |
+
+### The investigation recipe
+1. `EXPLAIN` the query and read the node type.
+2. `ANALYZE` the table and run it again.
+3. Check the filter for wrapped columns and wildcards.
+4. Temporarily set `enable_seqscan = off` and compare the **costs** of both plans.
+5. If the index plan's cost is **higher**, the planner is right.
+
+### Clean up
+```sql
+RESET ALL;
+
+DROP VIEW IF EXISTS big_buckets;
+DROP TABLE IF EXISTS plan_demo;
+```
+**Output:**
+```
+RESET
+DROP VIEW
+DROP TABLE
+```
+(The indexes go with the table.) The view must be dropped first, because it depends on the table.
+
+> ⚠️ **Warning:** **Don't ship `enable_seqscan = off`** or other `enable_*` switches. They hide real problems and break when the data changes.
+
+> ⚠️ **Warning:** **Don't create an index for every query that scans.** It costs on every write (topic 150), and many scans are correct.
+
+> ⚠️ **Warning:** A plan can change with data volume. An index that's ignored on 100,000 rows can be used on 100 million. Re-test as the table grows.
+
+> 🏆 **Golden Rule:** **Postgres uses an index when it's the cheapest plan, and only when the query is written so the index can be searched.** Check the expression, check the selectivity, then compare the costs.
