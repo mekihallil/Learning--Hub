@@ -266,3 +266,131 @@ The Query Tool's **Explain** and **Explain Analyze** buttons draw the same plan 
 > ⚠️ **Warning:** Overhead from timing can make `EXPLAIN ANALYZE` slower than the plain query. Compare it with `\timing` too.
 
 > 🏆 **Golden Rule:** **Read the tree from the inside out, and compare estimated rows with actual rows.** A big gap between them is where plans go wrong (topic 155).
+
+
+
+
+## 🕵️ 155. Solving an Explain Mystery
+
+**What it does:** A worked **detective case**: `EXPLAIN` says a query will return **10 rows**, but it returns **1,000**. The mystery is why the planner was wrong, and how to fix it.
+**Why it is used:** Slow queries are often caused by **bad row estimates**. A planner that expects 10 rows may pick a plan that's terrible for 1,000.
+**When to use it:** Whenever `rows=` in the plan is far from `actual rows=`.
+
+**Analogy:** A weather forecast that says **"1% chance of rain"** because it treats two clouds as unrelated, when they're actually **the same cloud** seen twice.
+
+### The setup: two columns that always match
+```sql
+DROP TABLE IF EXISTS mystery;
+
+CREATE TABLE mystery AS
+SELECT g % 100 AS a, g % 100 AS b
+FROM generate_series(1, 100000) AS g;
+
+ANALYZE mystery;
+```
+**Output:**
+```
+DROP TABLE
+SELECT 100000
+ANALYZE
+```
+In every row, `a` and `b` are **equal**.
+
+### Clue 1: each filter alone is estimated correctly
+```sql
+EXPLAIN SELECT * FROM mystery WHERE a = 7;
+```
+**Output:**
+```
+ Seq Scan on mystery  (cost=0.00..1693.00 rows=1000 width=8)
+   Filter: (a = 7)
+```
+`rows=1000` is right. `b = 7` gives the same.
+
+### Clue 2: both filters together are not
+```sql
+EXPLAIN ANALYZE SELECT * FROM mystery WHERE a = 7 AND b = 7;
+```
+**Output (times will differ, and the estimate may be 9 to 11):**
+```
+ Seq Scan on mystery  (cost=0.00..1943.00 rows=10 width=8) (actual time=0.0xx..x.xxx rows=1000 loops=1)
+   Filter: ((a = 7) AND (b = 7))
+   Rows Removed by Filter: 99000
+```
+**Estimated 10, actual 1000.** That's off by a factor of 100.
+
+### The solution: the planner assumes **independence**
+It multiplies the two probabilities:
+```
+P(a = 7)  = 0.01
+P(b = 7)  = 0.01
+P(both)   = 0.01 x 0.01 = 0.0001   →   100000 x 0.0001 = 10 rows
+```
+That's right **if the columns are unrelated**. Here `b` is always equal to `a`, so the second filter removes **nothing**: the truth is `0.01`, or 1,000 rows. Real-life examples of linked columns: **city and country**, **brand and model**, **zip code and state**.
+
+### The fix: tell Postgres the columns are related
+```sql
+CREATE STATISTICS mystery_a_b (dependencies) ON a, b FROM mystery;
+ANALYZE mystery;
+```
+**Output:**
+```
+CREATE STATISTICS
+ANALYZE
+```
+```sql
+SELECT dependencies FROM pg_stats_ext WHERE statistics_name = 'mystery_a_b';
+```
+**Output:**
+```
+          dependencies
+--------------------------------
+ {"1 => 2": 1.000000, "2 => 1": 1.000000}
+(1 row)
+```
+`"1 => 2": 1.0` means "knowing column 1 completely determines column 2." Now re-check:
+```sql
+EXPLAIN SELECT * FROM mystery WHERE a = 7 AND b = 7;
+```
+**Output (about 1000):**
+```
+ Seq Scan on mystery  (cost=0.00..1943.00 rows=1000 width=8)
+   Filter: ((a = 7) AND (b = 7))
+```
+The estimate matches the real number.
+
+### Why it matters: a wrong estimate changes the plan
+With `rows=10`, Postgres might choose a **nested loop** or an **index scan**, which are great for 10 rows and awful for 1,000. A correct estimate lets it choose the right join method and the right scan.
+
+### The usual suspects for a wrong estimate
+| Cause | Symptom | Fix |
+|---|---|---|
+| **Stale statistics** | Estimate matches an **old** table size | `ANALYZE table;` |
+| **Columns that move together** | `AND` estimates too **low** (this case) | `CREATE STATISTICS ... (dependencies)` |
+| **A skewed column** | One value is very common, but the estimate says average | Raise detail: `ALTER TABLE t ALTER COLUMN c SET STATISTICS 500; ANALYZE t;` |
+| **A calculation on the column** | Postgres has no statistics for `id + 0` or `LOWER(name)` | An expression index, or `CREATE STATISTICS` on the expression |
+| **A function in the filter** | The estimate is a flat **one third** (topic 158) | Rewrite it, or give the function a selectivity hint |
+
+### The detective's checklist
+1. Run `EXPLAIN ANALYZE`, and compare `rows=` (estimated) with `actual rows=`.
+2. Find the **first node** where they diverge.
+3. Ask: is it stale? Related columns? An expression?
+4. Fix the statistics, and re-run `EXPLAIN`.
+
+### Clean up
+```sql
+DROP TABLE mystery;
+```
+**Output:**
+```
+DROP TABLE
+```
+(The extended statistics object is dropped with the table.)
+
+> ⚠️ **Warning:** `CREATE STATISTICS` only helps the kinds of statistics you ask for (`dependencies`, `ndistinct`, `mcv`) and needs a fresh `ANALYZE` to take effect.
+
+> ⚠️ **Warning:** A wrong estimate **at the bottom** of a big plan gets worse as it flows upward. Fix the **earliest** mismatch first.
+
+> ⚠️ **Warning:** `rows=` is an estimate **per loop**. Inside a nested loop, multiply by `loops=` to get the total.
+
+> 🏆 **Golden Rule:** **When a query is slow, look for the node where estimated rows and actual rows stop agreeing.** That's where the planner got confused.
