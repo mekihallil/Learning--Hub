@@ -136,3 +136,133 @@ EXPLAIN ANALYZE SELECT * FROM plan_demo WHERE bucket = 7;
 > ⚠️ **Warning:** A prepared statement or an ORM may **reuse** a plan, so the plan for one value isn't always the plan for the next.
 
 > 🏆 **Golden Rule:** **Parse, rewrite, plan, execute.** Errors come from stages 1 and 4, and slowness is usually decided at stage 3.
+
+
+
+
+
+
+## 🔬 154. Explain and Explain Analyze
+
+**What it does:** `EXPLAIN` shows the **plan** the planner chose and its **estimated** cost, without running the query. `EXPLAIN ANALYZE` **runs** the query and adds the **real** row counts and times beside the estimates.
+**Why it is used:** It's how you stop guessing about performance. You can see what Postgres actually does and compare what it expected against what happened.
+**When to use it:** Any time a query is slow, or before and after you add an index.
+
+**Analogy:** `EXPLAIN` is the **GPS route preview** (estimated time). `EXPLAIN ANALYZE` is the **trip report** after driving it (real time), so you can compare.
+
+### The two commands
+| | `EXPLAIN` | `EXPLAIN ANALYZE` |
+|---|---|---|
+| **Runs the query?** | ❌ No | ✅ **Yes** |
+| **Shows** | Plan, estimated cost, estimated rows | Plan **plus** actual time, actual rows, loops |
+| **Safe for `DELETE` / `UPDATE`?** | ✅ Yes | ❌ It really changes data |
+
+### A first look
+```sql
+EXPLAIN SELECT * FROM plan_demo WHERE bucket = 7;
+```
+**Output:**
+```
+                       QUERY PLAN
+------------------------------------------------------------
+ Seq Scan on plan_demo  (cost=0.00..1693.00 rows=1000 width=8)
+   Filter: (bucket = 7)
+(2 rows)
+```
+
+### Reading one plan line
+```
+Seq Scan on plan_demo  (cost=0.00..1693.00 rows=1000 width=8) (actual time=0.0xx..x.xxx rows=1000 loops=1)
+```
+| Piece | Meaning |
+|---|---|
+| `Seq Scan` | The **node type**: read the whole table in order |
+| `on plan_demo` | Which table |
+| `cost=0.00..1693.00` | **Startup cost** to get the first row, then **total cost** (topic 159) |
+| `rows=1000` | **Estimated** rows this node returns |
+| `width=8` | Estimated bytes per row |
+| `actual time=0.0xx..x.xxx` | **Real** milliseconds: first row, then all rows |
+| `rows=1000` (second) | **Actual** rows returned |
+| `loops=1` | How many times the node ran |
+| `Filter` | A condition applied to every row read |
+| `Rows Removed by Filter` | Rows read and thrown away |
+
+### Add `BUFFERS` to see the blocks touched
+```sql
+EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM plan_demo WHERE bucket = 7;
+```
+**Output (times will differ):**
+```
+ Seq Scan on plan_demo  (cost=0.00..1693.00 rows=1000 width=8) (actual time=0.0xx..x.xxx rows=1000 loops=1)
+   Filter: (bucket = 7)
+   Rows Removed by Filter: 99000
+   Buffers: shared hit=443
+ Planning Time: 0.xxx ms
+ Execution Time: x.xxx ms
+```
+`shared hit=443` is every block of the table (topic 145). In recent PostgreSQL versions, `ANALYZE` includes `BUFFERS` automatically. On older versions, add it yourself.
+
+### A plan is a tree
+```sql
+EXPLAIN SELECT bucket, COUNT(*) FROM plan_demo GROUP BY bucket;
+```
+**Output:**
+```
+                           QUERY PLAN
+-----------------------------------------------------------------
+ HashAggregate  (cost=1943.00..1944.00 rows=100 width=12)
+   Group Key: bucket
+   ->  Seq Scan on plan_demo  (cost=0.00..1443.00 rows=100000 width=4)
+(3 rows)
+```
+**Read it from the inside out.** The **most indented** node (`Seq Scan`) runs first and feeds its rows **up** to the node above (`HashAggregate`). The arrow `->` marks a child.
+
+### Common node types
+| Node | Meaning |
+|---|---|
+| `Seq Scan` | Read the entire table |
+| `Index Scan` | Use an index to find rows, then fetch them from the table |
+| `Index Only Scan` | Answer from the index alone |
+| `Bitmap Index Scan` and `Bitmap Heap Scan` | Collect matching row addresses first, then fetch them in block order |
+| `Sort` | Sort rows (needs all input first) |
+| `HashAggregate` / `GroupAggregate` | `GROUP BY` and aggregates |
+| `Nested Loop`, `Hash Join`, `Merge Join` | Three ways to join tables |
+| `Limit` | Stop after N rows |
+
+### Other useful options
+| Option | Use |
+|---|---|
+| `EXPLAIN (ANALYZE, VERBOSE)` | Shows output columns and more detail |
+| `EXPLAIN (COSTS OFF)` | Hides the cost numbers, for a cleaner plan |
+| `EXPLAIN (ANALYZE, TIMING OFF)` | Cuts per-step timing overhead |
+| `EXPLAIN (FORMAT JSON)` | Machine-readable output for visual tools |
+
+### Test `UPDATE` and `DELETE` safely
+```sql
+BEGIN;
+
+EXPLAIN ANALYZE DELETE FROM plan_demo WHERE bucket = 7;
+
+ROLLBACK;
+```
+**Output (shape):**
+```
+BEGIN
+ Delete on plan_demo  (cost=... rows=0 width=0) (actual time=... rows=0 loops=1)
+   ->  Seq Scan on plan_demo  (cost=... rows=1000 width=6) (actual ... rows=1000 loops=1)
+         Filter: (bucket = 7)
+ ...
+ROLLBACK
+```
+The delete really ran, then `ROLLBACK` undid it. Check with `SELECT COUNT(*) FROM plan_demo;`, which still gives `100000`.
+
+### In pgAdmin
+The Query Tool's **Explain** and **Explain Analyze** buttons draw the same plan as a diagram (topic 86).
+
+> ⚠️ **Warning:** **`EXPLAIN ANALYZE` runs the statement.** Without `BEGIN` and `ROLLBACK`, a `DELETE` or `UPDATE` is permanent.
+
+> ⚠️ **Warning:** The cost numbers are **estimates in made-up units**, not milliseconds. Use `actual time` for real speed.
+
+> ⚠️ **Warning:** Overhead from timing can make `EXPLAIN ANALYZE` slower than the plain query. Compare it with `\timing` too.
+
+> 🏆 **Golden Rule:** **Read the tree from the inside out, and compare estimated rows with actual rows.** A big gap between them is where plans go wrong (topic 155).
