@@ -153,3 +153,134 @@ The name disappears when the statement ends, so nothing is saved in the database
 > ⚠️ **Warning:** A CTE name that matches a real table **hides** that table inside the statement. Choose names like `popular_posts`, not `posts`.
 
 > 🏆 **Golden Rule:** **Give each step a name and read the query top to bottom.** If you find yourself reading a query inside out, rewrite it with a CTE.
+
+
+
+
+
+## ⚡ 163. A Quick Solution
+
+**What it does:** Solves two questions that are **awkward with subqueries** and easy with a CTE, because each needs the **same intermediate result more than once**.
+**Why it is used:** With subqueries you copy the same block of SQL into several places. A CTE defines it **once**, so you can't make a typo in one copy.
+**When to use it:** "Compare each row with the average," "find the maximum, then everything equal to it," and similar two-pass questions.
+
+**Analogy:** Instead of **photocopying a recipe** three times and risking different edits, you keep **one card** and say "see card A" each time.
+
+### Question 1: who received more likes than the average user?
+"Likes received" means likes on a user's posts, and the average is taken over **all** users. Users with no likes count as `0`.
+
+**With subqueries, the calculation is written twice:**
+```sql
+SELECT username, likes_received
+FROM (
+  SELECT u.id, u.username, COUNT(l.id) AS likes_received
+  FROM users AS u
+  LEFT JOIN posts AS p ON p.user_id = u.id
+  LEFT JOIN likes AS l ON l.post_id = p.id
+  GROUP BY u.id
+) AS received
+WHERE likes_received > (
+  SELECT AVG(likes_received)
+  FROM (
+    SELECT COUNT(l.id) AS likes_received
+    FROM users AS u
+    LEFT JOIN posts AS p ON p.user_id = u.id
+    LEFT JOIN likes AS l ON l.post_id = p.id
+    GROUP BY u.id
+  ) AS received_again
+)
+ORDER BY likes_received DESC, username;
+```
+It works, but the same nine lines appear **twice**, so changing one without the other creates a bug.
+
+**With a CTE, once:**
+```sql
+WITH received AS (
+  SELECT u.id, u.username, COUNT(l.id) AS likes_received
+  FROM users AS u
+  LEFT JOIN posts AS p ON p.user_id = u.id
+  LEFT JOIN likes AS l ON l.post_id = p.id
+  GROUP BY u.id
+)
+SELECT username, likes_received
+FROM received
+WHERE likes_received > (SELECT AVG(likes_received) FROM received)
+ORDER BY likes_received DESC, username;
+```
+**Output (both versions):**
+```
+ username  | likes_received
+-----------+----------------
+ alyson14  |              6
+ monahan93 |              6
+ pferrer   |              2
+(3 rows)
+```
+The 10 users received 14 likes in total, so the average is **1.4**, and only three users are above it.
+
+**Check the average itself:**
+```sql
+WITH received AS (
+  SELECT u.id, COUNT(l.id) AS likes_received
+  FROM users AS u
+  LEFT JOIN posts AS p ON p.user_id = u.id
+  LEFT JOIN likes AS l ON l.post_id = p.id
+  GROUP BY u.id
+)
+SELECT ROUND(AVG(likes_received), 2) AS average FROM received;
+```
+**Output:**
+```
+ average
+---------
+    1.40
+(1 row)
+```
+
+### Question 2: the most-liked post, including ties
+```sql
+WITH like_counts AS (
+  SELECT post_id, COUNT(*) AS likes
+  FROM likes
+  WHERE post_id IS NOT NULL
+  GROUP BY post_id
+)
+SELECT post_id, likes
+FROM like_counts
+WHERE likes = (SELECT MAX(likes) FROM like_counts)
+ORDER BY post_id;
+```
+**Output:**
+```
+ post_id | likes
+---------+-------
+       1 |     5
+       4 |     5
+(2 rows)
+```
+`like_counts` is used **twice**: once for the rows, and once for the `MAX`. Two posts share the top score of 5.
+
+**Why not `ORDER BY likes DESC LIMIT 1`?** It returns one arbitrary winner and hides the tie. Use `LIMIT` when you want a fixed number of rows, and `= MAX(...)` when you want **everything at the top**.
+
+### The pattern
+```
+WITH step AS ( the expensive or repeated calculation )
+SELECT ...
+FROM step
+WHERE value > (SELECT AVG(value) FROM step)     ← the second use
+```
+
+### Quick checks for your answer
+| Check | Expected |
+|---|---|
+| Users above average in Question 1 | The three above |
+| Sum of all `likes_received` | 14 (the number of likes on posts) |
+| Total rows in `like_counts` | 5 (posts with at least one like) |
+
+> ⚠️ **Warning:** `LEFT JOIN` and `COUNT(l.id)` matter. A plain `JOIN` would drop users with no likes, and **raise** the average above 1.4 (topic 53).
+
+> ⚠️ **Warning:** Comparing with `>` leaves out users **equal** to the average. Decide whether you want `>` or `>=`.
+
+> ⚠️ **Warning:** If a CTE used twice is expensive, Postgres may calculate it **once** and reuse it, but that depends on the version and settings (topic 164).
+
+> 🏆 **Golden Rule:** **If you'd copy a subquery into a second place, make it a CTE.** One definition, several uses, and one place to fix.
