@@ -284,3 +284,129 @@ WHERE value > (SELECT AVG(value) FROM step)     ← the second use
 > ⚠️ **Warning:** If a CTE used twice is expensive, Postgres may calculate it **once** and reuse it, but that depends on the version and settings (topic 164).
 
 > 🏆 **Golden Rule:** **If you'd copy a subquery into a second place, make it a CTE.** One definition, several uses, and one place to fix.
+
+
+
+
+
+
+## 🧠 164. So What's a CTE
+
+**What it does:** Sums up what a CTE **is**, how it compares with subqueries, views, and temporary tables, what Postgres does with it behind the scenes, and what else it can do (modify data, and recurse).
+**Why it is used:** You've now used CTEs for readability and reuse. This topic fixes the **mental model**, so you know when a CTE is the right tool.
+**When to use it:** When choosing between a CTE, a subquery, a view, and a temporary table.
+
+**Analogy:** A **scratch note** you write on the margin while solving a problem. It helps you right now, and it's thrown away when you're done.
+
+### What a CTE is, in one sentence
+**A named, temporary result that exists only for the one statement that defines it.**
+
+### CTE vs the alternatives
+| | **Subquery** | **CTE** | **View** | **Temp table** |
+|---|---|---|---|---|
+| **Lives** | Inside one query | One statement | In the database, until dropped | Your session |
+| **Has a name** | An alias | ✅ | ✅ | ✅ |
+| **Reusable in other queries** | ❌ | ❌ | ✅ | ✅ (this session) |
+| **Stores data** | ❌ | ❌ | ❌ (it's a saved query) | ✅ |
+| **Can be indexed** | ❌ | ❌ | ❌ | ✅ |
+| **Good for** | A small one-off piece | **Readable multi-step queries** | A query many people reuse | A big intermediate result you query repeatedly |
+
+### What Postgres does with a CTE
+In PostgreSQL 12 and newer, a plain CTE that is read **once** is **inlined** (merged into the main query, like a subquery). One that is read **more than once**, or that is recursive, or has side effects, is usually **calculated once and kept** (**materialized**).
+
+You can control it:
+```sql
+WITH received AS MATERIALIZED (        -- calculate once, keep the result
+  SELECT ...
+)
+SELECT ... FROM received ...;
+
+WITH received AS NOT MATERIALIZED (    -- merge into the main query
+  SELECT ...
+)
+SELECT ... FROM received ...;
+```
+| Choice | Good when |
+|---|---|
+| `MATERIALIZED` | The CTE is expensive and used several times |
+| `NOT MATERIALIZED` | You filter the CTE's output, and want Postgres to push the filter **inside** so it can use an index |
+
+Check the effect with `EXPLAIN` (topic 154). A materialized CTE shows as a `CTE Scan`.
+
+> In PostgreSQL 11 and older, every CTE was **always** materialized, which blocked some optimizations. Older advice about CTEs being "slow" comes from then.
+
+### A CTE can change data too
+A **data-modifying CTE** runs an `INSERT`, `UPDATE`, or `DELETE` and hands its `RETURNING` rows to the next step:
+```sql
+BEGIN;
+
+WITH removed AS (
+  DELETE FROM likes WHERE user_id = 5 RETURNING id, post_id
+)
+SELECT COUNT(*) AS removed_likes FROM removed;
+
+ROLLBACK;
+```
+**Output:**
+```
+BEGIN
+ removed_likes
+---------------
+             3
+(1 row)
+
+ROLLBACK
+```
+It deleted the three likes by `alyson14` and counted them in one statement. `ROLLBACK` brought them back. Data-modifying CTEs always run, even if the main query doesn't read their result.
+
+### A preview of recursion
+`WITH RECURSIVE` lets a CTE refer to **itself**, for tree-shaped data such as nested comments or folder structures:
+```sql
+WITH RECURSIVE counter(n) AS (
+  SELECT 1
+  UNION ALL
+  SELECT n + 1 FROM counter WHERE n < 5
+)
+SELECT n FROM counter;
+```
+**Output:**
+```
+ n
+---
+ 1
+ 2
+ 3
+ 4
+ 5
+(5 rows)
+```
+The first `SELECT` is the **starting point**, and the second runs **repeatedly** on the previous round's rows until it returns nothing. It's a topic of its own, and the comment-threads from the Next.js notes are a natural use.
+
+### Rules to remember
+| Rule | Detail |
+|---|---|
+| `WITH` comes **first** | Before the main statement |
+| Several CTEs | One `WITH`, separated by commas |
+| A CTE can use an **earlier** CTE | Not a later one (except in `WITH RECURSIVE`, which has its own rules) |
+| It only exists for **one statement** | Nothing is saved |
+| It **hides** a real table with the same name | Pick distinctive names |
+| `ORDER BY` inside a CTE | Doesn't guarantee the final order. Sort in the **main** query |
+
+### Choosing
+| Situation | Use |
+|---|---|
+| A small, one-off filter or lookup | A subquery |
+| A multi-step query that must be readable | **A CTE** |
+| The same calculation used twice in one statement | **A CTE** |
+| A query many other queries or people reuse | A view |
+| A big intermediate result you query many times, or want to index | A temporary table |
+
+> ⚠️ **Warning:** **A CTE isn't automatically faster.** It's mainly for readability. If a query is slow, read the plan instead of assuming the CTE helps or hurts.
+
+> ⚠️ **Warning:** `MATERIALIZED` and `NOT MATERIALIZED` need PostgreSQL 12 or newer. On older versions, expect every CTE to be materialized.
+
+> ⚠️ **Warning:** A recursive CTE with no stopping condition runs **forever**. Always include a `WHERE` that ends it, as `n < 5` does above.
+
+> ⚠️ **Warning:** Data-modifying CTEs change real data. Test them inside `BEGIN` and `ROLLBACK`, just as in topics 18 and 19.
+
+> 🏆 **Golden Rule:** **A CTE is a named step inside one statement.** Use it to make a complicated query read top to bottom, and reach for a view or a temporary table when the result has to outlive the statement.
