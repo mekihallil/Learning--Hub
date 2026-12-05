@@ -118,3 +118,199 @@ Both tables have 6 rows, so **12 tags** in total.
 > ⚠️ **Warning:** A user can be tagged in **both** tables for the same post (post 1, user 2). Decide whether that counts as one tag or two. We'll count it as **two** (each tag is an event), and show the alternative in topic 166.
 
 > 🏆 **Golden Rule:** **Combine first, count second.** When data is split across tables with the same shape, stack it into one list, then summarize.
+
+
+
+
+
+## 🧩 166. A Possible Solution for Merging Tables
+
+**What it does:** Solves topic 165 by **stacking** both tag tables into one list with `UNION ALL`, then joining and counting. It also shows the classic `UNION` mistake that silently gives the wrong answer.
+**Why it is used:** "Stack, then summarize" is the standard way to analyze data that's split across tables of the same shape.
+**When to use it:** Any time two tables hold the same kind of row, and you need totals across both.
+
+**Analogy:** Pouring two **bags of coins** into one tray before you count them, and not throwing away any coin that looks like another.
+
+### Tasks 1 and 2: one table at a time
+```sql
+SELECT u.username, COUNT(*) AS times_tagged
+FROM photo_tags AS t
+JOIN users AS u ON u.id = t.user_id
+GROUP BY u.id
+ORDER BY times_tagged DESC, u.username;
+```
+**Output:**
+```
+ username | times_tagged
+----------+--------------
+ pferrer  |            3
+ si93onis |            2
+ alyson14 |            1
+(3 rows)
+```
+Swap `photo_tags` for `caption_tags` to get Task 2. These are plain `GROUP BY` queries (topic 52).
+
+### Task 3: stack, then count
+```sql
+SELECT u.username, COUNT(*) AS times_tagged
+FROM (
+  SELECT user_id FROM photo_tags
+  UNION ALL
+  SELECT user_id FROM caption_tags
+) AS t
+JOIN users AS u ON u.id = t.user_id
+GROUP BY u.id
+ORDER BY times_tagged DESC, u.username
+LIMIT 3;
+```
+**Output:**
+```
+ username | times_tagged
+----------+--------------
+ pferrer  |            5
+ si93onis |            4
+ alyson14 |            2
+(3 rows)
+```
+**What happens, step by step:**
+
+| Step | Result |
+|---|---|
+| 1. `UNION ALL` | One list of **12** `user_id`s |
+| 2. `JOIN users` | Attach each tag's username |
+| 3. `GROUP BY` and `COUNT(*)` | One row per user, with a count |
+| 4. `ORDER BY ... LIMIT 3` | The top three (topics 59 and 61) |
+
+### The same query as a CTE (topic 162)
+```sql
+WITH all_tags AS (
+  SELECT user_id FROM photo_tags
+  UNION ALL
+  SELECT user_id FROM caption_tags
+)
+SELECT u.username, COUNT(*) AS times_tagged
+FROM all_tags AS t
+JOIN users AS u ON u.id = t.user_id
+GROUP BY u.id
+ORDER BY times_tagged DESC, u.username
+LIMIT 3;
+```
+The same output, but it reads top to bottom.
+
+### The mistake: `UNION` instead of `UNION ALL`
+```sql
+SELECT COUNT(*) AS with_union_all FROM (
+  SELECT user_id FROM photo_tags
+  UNION ALL
+  SELECT user_id FROM caption_tags
+) AS t;
+
+SELECT COUNT(*) AS with_union FROM (
+  SELECT user_id FROM photo_tags
+  UNION
+  SELECT user_id FROM caption_tags
+) AS t;
+```
+**Output:**
+```
+ with_union_all
+----------------
+             12
+(1 row)
+
+ with_union
+------------
+          4
+(1 row)
+```
+`UNION` removes duplicates (topic 62), so it collapsed the 12 tags into the **4 different users**. Every user would then count as `1`. **For counting, you almost always want `UNION ALL`.**
+
+### Add a `type` column, to see where tags came from
+```sql
+SELECT
+  u.username,
+  COUNT(*) FILTER (WHERE t.tag_type = 'photo') AS photo,
+  COUNT(*) FILTER (WHERE t.tag_type = 'caption') AS caption,
+  COUNT(*) AS total
+FROM (
+  SELECT user_id, 'photo' AS tag_type FROM photo_tags
+  UNION ALL
+  SELECT user_id, 'caption' FROM caption_tags
+) AS t
+JOIN users AS u ON u.id = t.user_id
+GROUP BY u.id
+ORDER BY total DESC, u.username;
+```
+**Output:**
+```
+ username  | photo | caption | total
+-----------+-------+---------+-------
+ pferrer   |     3 |       2 |     5
+ si93onis  |     2 |       2 |     4
+ alyson14  |     1 |       1 |     2
+ 99stroman |     0 |       1 |     1
+(4 rows)
+```
+The label column (`photo` or `caption`) is what lets one stacked list stay informative.
+
+### Variation: count each **post** once
+If being tagged twice on the same post should count as one, count distinct posts:
+```sql
+SELECT u.username, COUNT(DISTINCT t.post_id) AS posts_tagged_in
+FROM (
+  SELECT user_id, post_id FROM photo_tags
+  UNION ALL
+  SELECT user_id, post_id FROM caption_tags
+) AS t
+JOIN users AS u ON u.id = t.user_id
+GROUP BY u.id
+ORDER BY posts_tagged_in DESC, u.username;
+```
+**Output (ties may sort differently):**
+```
+ username  | posts_tagged_in
+-----------+-----------------
+ pferrer   |               4
+ si93onis  |               4
+ alyson14  |               2
+ 99stroman |               1
+(4 rows)
+```
+pferrer drops from 5 to 4, because post 1 is now counted once.
+
+### Include users with zero tags
+Start from `users` and use a `LEFT JOIN` to the stacked list, then `COUNT` a column from it (topic 53):
+```sql
+SELECT u.username, COUNT(t.user_id) AS times_tagged
+FROM users AS u
+LEFT JOIN (
+  SELECT user_id FROM photo_tags
+  UNION ALL
+  SELECT user_id FROM caption_tags
+) AS t ON t.user_id = u.id
+GROUP BY u.id
+ORDER BY times_tagged DESC, u.username
+LIMIT 5;
+```
+**Output:**
+```
+ username  | times_tagged
+-----------+--------------
+ pferrer   |            5
+ si93onis  |            4
+ alyson14  |            2
+ 99stroman |            1
+ gwen20    |            0
+(5 rows)
+```
+
+### The drawback
+Every question about "all tags" repeats the same `UNION ALL` block. Topic 167 names it once, so you never type it again.
+
+> ⚠️ **Warning:** **Use `UNION ALL` for counting.** `UNION` quietly throws away repeated rows and gives wrong totals.
+
+> ⚠️ **Warning:** Both halves of a `UNION ALL` need the **same number of columns** with compatible types, matched by **position** (topic 63).
+
+> ⚠️ **Warning:** The tie order in these outputs depends on your collation. Add another `ORDER BY` column if you need a fixed order.
+
+> 🏆 **Golden Rule:** **Stack with `UNION ALL`, label with a constant column, then group.** That's the pattern for any "total across several tables" question.
