@@ -314,3 +314,155 @@ Every question about "all tags" repeats the same `UNION ALL` block. Topic 167 na
 > ⚠️ **Warning:** The tie order in these outputs depends on your collation. Add another `ORDER BY` column if you need a fixed order.
 
 > 🏆 **Golden Rule:** **Stack with `UNION ALL`, label with a constant column, then group.** That's the pattern for any "total across several tables" question.
+
+
+
+
+
+
+
+## 🪟 167. Creating a View
+
+**What it does:** A **view** is a **saved query with a name**. After `CREATE VIEW`, you can `SELECT` from it exactly as if it were a table, and the saved query runs each time.
+**Why it is used:** The merge from topic 166 is long. A view lets you write it **once** and use a short name everywhere.
+**When to use it:** Any query you rewrite often, or any time you want to give other people a simple name for something complicated.
+
+**Analogy:** A **bookmark** for a search. The bookmark doesn't hold any pages, it just remembers **where to look**, and shows the current results every time you click.
+
+### Create the view
+```sql
+CREATE VIEW all_tags AS
+SELECT id, created_at, post_id, user_id, 'photo' AS tag_type
+FROM photo_tags
+UNION ALL
+SELECT id, created_at, post_id, user_id, 'caption'
+FROM caption_tags;
+```
+**Output:**
+```
+CREATE VIEW
+```
+| Part | Meaning |
+|---|---|
+| `CREATE VIEW all_tags` | Creates a view with this name |
+| `AS` | Followed by the query to save |
+| The query | Any `SELECT` (here, a `UNION ALL`) |
+| Column names | Come from the **first** `SELECT`, as in a `UNION` (topic 63) |
+
+### Use it like a table
+```sql
+SELECT id, post_id, user_id, tag_type FROM all_tags ORDER BY tag_type, id LIMIT 4;
+```
+**Output:**
+```
+ id | post_id | user_id | tag_type
+----+---------+---------+----------
+  1 |       1 |       2 | caption
+  2 |       1 |       4 | caption
+  3 |       4 |       3 | caption
+  4 |       6 |       2 | caption
+(4 rows)
+```
+**The most popular users, now short:**
+```sql
+SELECT u.username, COUNT(*) AS times_tagged
+FROM all_tags AS t
+JOIN users AS u ON u.id = t.user_id
+GROUP BY u.id
+ORDER BY times_tagged DESC, u.username
+LIMIT 3;
+```
+**Output:**
+```
+ username | times_tagged
+----------+--------------
+ pferrer  |            5
+ si93onis |            4
+ alyson14 |            2
+(3 rows)
+```
+The same answer as topic 166, with no `UNION ALL` in sight.
+
+### A view on top of a view
+```sql
+CREATE VIEW popular_users AS
+SELECT u.id, u.username, COUNT(t.id) AS times_tagged
+FROM users AS u
+LEFT JOIN all_tags AS t ON t.user_id = u.id
+GROUP BY u.id;
+
+SELECT username, times_tagged
+FROM popular_users
+ORDER BY times_tagged DESC, username
+LIMIT 5;
+```
+**Output:**
+```
+CREATE VIEW
+ username  | times_tagged
+-----------+--------------
+ pferrer   |            5
+ si93onis  |            4
+ alyson14  |            2
+ 99stroman |            1
+ gwen20    |            0
+(5 rows)
+```
+
+### A view always shows the **current** data
+It stores no rows, only the query:
+```sql
+BEGIN;
+
+INSERT INTO caption_tags (post_id, user_id) VALUES (9, 4);
+SELECT COUNT(*) AS tags_now FROM all_tags;
+
+ROLLBACK;
+
+SELECT COUNT(*) AS tags_after FROM all_tags;
+```
+**Output:**
+```
+BEGIN
+INSERT 0 1
+ tags_now
+----------
+       13
+(1 row)
+
+ROLLBACK
+ tags_after
+------------
+         12
+(1 row)
+```
+
+### Look at your views
+```sql
+\dv
+```
+**Output:**
+```
+             List of relations
+ Schema |     Name      | Type |  Owner
+--------+---------------+------+----------
+ public | all_tags      | view | postgres
+ public | popular_users | view | postgres
+(2 rows)
+```
+**Show the saved query:**
+```sql
+SELECT pg_get_viewdef('all_tags'::regclass, true);
+```
+This prints the `SELECT` that the view will run. In `psql`, `\d+ all_tags` also shows it.
+
+### Heads-up: the `id` column isn't unique here
+`photo_tags` and `caption_tags` each count ids from 1, so **both** tables have an `id` of 1. In `all_tags`, identify a row by `(tag_type, id)`, not by `id` alone.
+
+> ⚠️ **Warning:** **A view stores no data.** It runs its query every time, so it's exactly as fast (or slow) as that query (topic 168).
+
+> ⚠️ **Warning:** `SELECT *` inside a view is **expanded when you create it**. Columns added to the table later don't appear in the view. List the columns you want.
+
+> ⚠️ **Warning:** `ORDER BY` inside a view doesn't guarantee the order of the final result. Sort in the query that **uses** the view.
+
+> 🏆 **Golden Rule:** **A view is a name for a query.** Create one when you're tired of typing the same `SELECT`, and put the complicated part inside it.
