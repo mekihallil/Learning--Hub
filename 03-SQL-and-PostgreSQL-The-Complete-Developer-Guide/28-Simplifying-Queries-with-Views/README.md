@@ -613,3 +613,179 @@ The saved copy was **stale** until the `REFRESH`. (The `ROLLBACK` undid the test
 > ⚠️ **Warning:** Don't rely on a view alone to keep secrets safe, without checking who owns it and which permissions it uses.
 
 > 🏆 **Golden Rule:** **Use a view to name and simplify a query, not to speed it up.** If you need speed from stored results, use a materialized view, and accept that it can be stale.
+
+
+
+
+
+
+
+## 🛠️ 169. Deleting and Changing Views
+
+**What it does:** Shows how to **drop** a view, **replace** its definition, **rename** it or its columns, and what happens when other objects (or underlying tables) depend on it.
+**Why it is used:** Requirements change. You'll need to add a column, fix the query, or remove a view without breaking everything built on it.
+**When to use it:** Whenever a view needs maintenance.
+
+**Analogy:** Changing a **bookmark**. You can edit where it points, add a label, or delete it, but if another bookmark folder links to it, you must handle that first.
+
+### Drop a view
+```sql
+DROP VIEW public_users;
+```
+**Output:**
+```
+DROP VIEW
+```
+The underlying tables are untouched. Only the saved query is gone. Avoid an error when it might not exist:
+```sql
+DROP VIEW IF EXISTS public_users;
+```
+**Output:**
+```
+NOTICE:  view "public_users" does not exist, skipping
+DROP VIEW
+```
+Materialized views have their own command:
+```sql
+DROP MATERIALIZED VIEW tag_counts;
+```
+**Output:**
+```
+DROP MATERIALIZED VIEW
+```
+
+### Dependencies: you can't drop what others use
+`popular_users` is built on `all_tags` (topic 167):
+```sql
+DROP VIEW all_tags;
+```
+**Output:**
+```
+ERROR:  cannot drop view all_tags because other objects depend on it
+DETAIL:  view popular_users depends on view all_tags
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+```
+| Choice | Command |
+|---|---|
+| **Safe:** drop the dependent first | `DROP VIEW popular_users;` then `DROP VIEW all_tags;` |
+| **Fast, careful:** drop everything that depends on it | `DROP VIEW all_tags CASCADE;` |
+
+`CASCADE` drops `popular_users` too, **without asking**.
+
+### Change a view: `CREATE OR REPLACE VIEW`
+**Adding a column at the end works:**
+```sql
+CREATE OR REPLACE VIEW all_tags AS
+SELECT id, created_at, post_id, user_id, 'photo' AS tag_type, x, y
+FROM photo_tags
+UNION ALL
+SELECT id, created_at, post_id, user_id, 'caption', NULL::integer, NULL::integer
+FROM caption_tags;
+```
+**Output:**
+```
+CREATE VIEW
+```
+`popular_users` kept working, because it only uses columns that still exist.
+
+**Removing or reordering columns doesn't:**
+```sql
+CREATE OR REPLACE VIEW all_tags AS
+SELECT id, post_id, user_id FROM photo_tags
+UNION ALL
+SELECT id, post_id, user_id FROM caption_tags;
+```
+**Output:**
+```
+ERROR:  cannot drop columns from view
+```
+| Allowed with `CREATE OR REPLACE` | Not allowed |
+|---|---|
+| Change the query (same columns) | Remove a column |
+| **Add** columns **at the end** | Rename or reorder existing columns |
+| | Change a column's type |
+
+**To make those changes**, drop and recreate. Do it in a transaction so nothing is ever missing:
+```sql
+BEGIN;
+DROP VIEW popular_users;
+DROP VIEW all_tags;
+-- CREATE VIEW all_tags AS ...  (the new definition)
+-- CREATE VIEW popular_users AS ...
+COMMIT;
+```
+
+### Rename a view, or one of its columns
+```sql
+ALTER VIEW popular_users RENAME TO user_popularity;
+ALTER VIEW user_popularity RENAME TO popular_users;
+```
+**Output:**
+```
+ALTER VIEW
+ALTER VIEW
+```
+```sql
+ALTER VIEW all_tags RENAME COLUMN tag_type TO kind;
+ALTER VIEW all_tags RENAME COLUMN kind TO tag_type;
+```
+**Output:**
+```
+ALTER VIEW
+ALTER VIEW
+```
+(We renamed it back so later examples still work.) Other `ALTER VIEW` options include `OWNER TO` and `SET SCHEMA`.
+
+### Changing the **tables** underneath a view
+```sql
+ALTER TABLE photo_tags DROP COLUMN x;
+```
+**Output:**
+```
+ERROR:  cannot drop column x of table photo_tags because other objects depend on it
+DETAIL:  view all_tags depends on column x of table photo_tags
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+```
+Postgres protects the view. The same goes for changing the **type** of a column the view uses. Fix it by changing the **view first** (drop or replace it), then the table.
+
+Renaming a table column is safe: the view follows the new name automatically.
+
+### Finding what depends on what
+```sql
+\d+ all_tags
+```
+shows the view's saved query. To list the views that reference a table, check the dependency catalogs, or search your `schema.sql` files in Git.
+
+### Clean up this whole section
+Drop in **reverse dependency order**, then the practice tables:
+```sql
+DROP VIEW IF EXISTS popular_users;
+DROP VIEW IF EXISTS all_tags;
+DROP TABLE IF EXISTS photo_tags, caption_tags;
+```
+**Output:**
+```
+DROP VIEW
+DROP VIEW
+DROP TABLE
+```
+(A `NOTICE` appears for anything that didn't exist.) The `tag_counts` and `public_users` objects were already dropped above. Your real `tags` table is untouched.
+
+### Quick reference
+| You want to | Use |
+|---|---|
+| Remove a view | `DROP VIEW name;` |
+| Remove it even if it might not exist | `DROP VIEW IF EXISTS name;` |
+| Remove a view **and** whatever depends on it | `DROP VIEW name CASCADE;` |
+| Change the query, add columns at the end | `CREATE OR REPLACE VIEW` |
+| Remove, reorder, or retype columns | Drop and recreate, inside a transaction |
+| Rename | `ALTER VIEW ... RENAME TO / RENAME COLUMN` |
+| Refresh stored results | `REFRESH MATERIALIZED VIEW name;` |
+
+> ⚠️ **Warning:** **`DROP ... CASCADE` drops dependent objects silently.** Read the `DETAIL` list from the plain `DROP` first, then decide.
+
+> ⚠️ **Warning:** Anything outside the database can depend on a view too: reports, dashboards, and your app's queries. Search your code before dropping or renaming a view.
+
+> ⚠️ **Warning:** Keep your view definitions in `schema.sql` in Git (topics 107 and 136), so a rebuilt database gets them back.
+
+> 🏆 **Golden Rule:** **Change a view by replacing it when you only add columns, and by dropping and recreating it when you don't.** Drop in dependency order, and never reach for `CASCADE` without reading what it will remove.
