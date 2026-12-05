@@ -466,3 +466,150 @@ This prints the `SELECT` that the view will run. In `psql`, `\d+ all_tags` also 
 > ⚠️ **Warning:** `ORDER BY` inside a view doesn't guarantee the order of the final result. Sort in the query that **uses** the view.
 
 > 🏆 **Golden Rule:** **A view is a name for a query.** Create one when you're tired of typing the same `SELECT`, and put the complicated part inside it.
+
+
+
+
+
+
+## 🤔 168. When to Use a View
+
+**What it does:** Explains when a view is the right tool, when it isn't, and how it compares with a **materialized view**, which **does** store its results.
+**Why it is used:** A view feels like a free speed-up, but it isn't one. Knowing what it really does keeps you from using it for the wrong job.
+**When to use it:** When deciding between a view, a CTE, a subquery, a temporary table, and a materialized view.
+
+**Analogy:** A view is a **window**: you see what's currently behind it. A materialized view is a **photograph**: fast to look at, but it shows the scene as it was when the photo was taken.
+
+### Good reasons to use a view
+| Reason | Example |
+|---|---|
+| **Reuse** a long query | The merge from topic 166 |
+| **Hide complexity** | Developers query `all_tags` without knowing it's two tables |
+| **Hide columns** (a form of access control) | Expose a user list **without emails** |
+| **Keep an old name working** after a redesign | The old `tags` name still works, even though the data moved |
+| **Give business names** to calculations | `popular_users` |
+
+### Example: show only safe columns
+```sql
+CREATE VIEW public_users AS
+SELECT id, username, display_name, bio
+FROM users
+WHERE status = 'active' AND NOT is_private;
+
+SELECT id, username FROM public_users ORDER BY id LIMIT 3;
+```
+**Output:**
+```
+CREATE VIEW
+ id | username
+----+-----------
+  1 | monahan93
+  2 | pferrer
+  3 | si93onis
+(3 rows)
+```
+`email` and `phone` aren't in the view, and private or suspended accounts are filtered out. You can then give a database role access to **the view only**:
+```sql
+-- Shape only: needs a role to exist first
+GRANT SELECT ON public_users TO app_reader;
+```
+Since PostgreSQL 15, `CREATE VIEW ... WITH (security_invoker = true)` makes the view check the **caller's** permissions on the underlying tables. By default the view runs with its **owner's** permissions, so check the docs for your version before relying on a view for security.
+
+### A view is **not** faster
+```sql
+EXPLAIN SELECT * FROM all_tags WHERE user_id = 2;
+```
+**Output (shape, the costs will differ):**
+```
+ Append  (cost=0.00..... rows=... width=...)
+   ->  Seq Scan on photo_tags  (cost=...)
+         Filter: (user_id = 2)
+   ->  Seq Scan on caption_tags  (cost=...)
+         Filter: (user_id = 2)
+```
+The view **vanished** from the plan. Postgres rewrote the query to use the real tables (topic 153). A view saves you **typing**, not time.
+
+### A view with a `UNION` can't be written to
+```sql
+INSERT INTO all_tags (post_id, user_id, tag_type) VALUES (9, 4, 'caption');
+```
+**Output:**
+```
+ERROR:  cannot insert into view "all_tags"
+DETAIL:  Views containing UNION, INTERSECT, or EXCEPT are not automatically updatable.
+HINT:  To enable inserting into the view, provide an INSTEAD OF INSERT trigger or an unconditional ON INSERT DO INSTEAD rule.
+```
+Simple views (one table, no aggregates, no `DISTINCT`, no `UNION`) can be updated automatically. Everything else is **read-only** unless you add a trigger.
+
+### Materialized views: store the result
+```sql
+CREATE MATERIALIZED VIEW tag_counts AS
+SELECT user_id, COUNT(*) AS times_tagged
+FROM all_tags
+GROUP BY user_id;
+```
+**Output:**
+```
+SELECT 4
+```
+It ran the query **once** and **saved the rows**. Now watch it go stale:
+```sql
+BEGIN;
+
+INSERT INTO caption_tags (post_id, user_id) VALUES (9, 4);
+
+SELECT
+  (SELECT COUNT(*) FROM all_tags WHERE user_id = 4) AS live_view,
+  (SELECT times_tagged FROM tag_counts WHERE user_id = 4) AS saved_copy;
+
+REFRESH MATERIALIZED VIEW tag_counts;
+
+SELECT
+  (SELECT COUNT(*) FROM all_tags WHERE user_id = 4) AS live_view,
+  (SELECT times_tagged FROM tag_counts WHERE user_id = 4) AS saved_copy;
+
+ROLLBACK;
+```
+**Output:**
+```
+BEGIN
+INSERT 0 1
+ live_view | saved_copy
+-----------+------------
+         2 |          1
+(1 row)
+
+REFRESH MATERIALIZED VIEW
+ live_view | saved_copy
+-----------+------------
+         2 |          2
+(1 row)
+
+ROLLBACK
+```
+The saved copy was **stale** until the `REFRESH`. (The `ROLLBACK` undid the test row and the refresh.)
+
+### View, materialized view, or something else?
+| | **View** | **Materialized view** | **CTE** | **Temp table** |
+|---|---|---|---|---|
+| **Stores rows** | ❌ | ✅ | ❌ | ✅ |
+| **Always current** | ✅ | ❌ (until refreshed) | ✅ | ❌ |
+| **Can be indexed** | ❌ | ✅ | ❌ | ✅ |
+| **Lasts** | Until dropped | Until dropped | One statement | Your session |
+| **Best for** | Reuse and hiding detail | **Slow** summaries read often | Readable multi-step queries | A big intermediate result for one session |
+
+### When **not** to use a view
+| Situation | Better choice |
+|---|---|
+| You expect it to make a slow query faster | Look at the plan, add an index, or use a materialized view |
+| A one-off query used once | A CTE or a subquery |
+| Deeply stacked views | Flatten them, because each layer hides cost |
+| You need to write rows through a complicated view | Write to the real tables |
+
+> ⚠️ **Warning:** **Views hide cost.** `SELECT * FROM popular_users` looks simple, but it runs joins, a union, and a group-by every time.
+
+> ⚠️ **Warning:** A materialized view is **stale** between refreshes. `REFRESH MATERIALIZED VIEW` locks reads while it runs, so use `REFRESH MATERIALIZED VIEW CONCURRENTLY` (which needs a unique index on the view) for busy tables.
+
+> ⚠️ **Warning:** Don't rely on a view alone to keep secrets safe, without checking who owns it and which permissions it uses.
+
+> 🏆 **Golden Rule:** **Use a view to name and simplify a query, not to speed it up.** If you need speed from stored results, use a materialized view, and accept that it can be stale.
