@@ -410,3 +410,87 @@ The first `SELECT` is the **starting point**, and the second runs **repeatedly**
 > ⚠️ **Warning:** Data-modifying CTEs change real data. Test them inside `BEGIN` and `ROLLBACK`, just as in topics 18 and 19.
 
 > 🏆 **Golden Rule:** **A CTE is a named step inside one statement.** Use it to make a complicated query read top to bottom, and reach for a view or a temporary table when the result has to outlive the statement.
+
+
+
+
+
+## 🔁 165. Recursive CTE's
+
+**What it does:** A **recursive CTE** is a CTE (topic 162) that **refers to itself**. It starts from a small set of rows, then repeatedly uses the rows it just produced to make more, until nothing new appears.
+**Why it is used:** Some data has **no fixed depth**: reply threads, org charts, folders, "friends of friends." Ordinary SQL can't loop, and a recursive CTE is SQL's loop.
+**When to use it:** Tree and graph questions, and generating sequences.
+
+**Analogy:** A **ripple in a pond**. A stone drops (the starting rows), the first ripple creates the second, the second creates the third, and it stops when the ripples die out.
+
+### The smallest example: a countdown
+```sql
+WITH RECURSIVE countdown(val) AS (
+  SELECT 3
+  UNION
+  SELECT val - 1 FROM countdown WHERE val > 1
+)
+SELECT val FROM countdown;
+```
+**Output:**
+```
+ val
+-----
+   3
+   2
+   1
+(3 rows)
+```
+
+### The anatomy
+```sql
+WITH RECURSIVE name(columns) AS (
+  non-recursive term        ← the starting rows (the "base case")
+  UNION [ALL]
+  recursive term            ← refers to `name` itself
+)
+SELECT ... FROM name;
+```
+| Part | In the countdown | Job |
+|---|---|---|
+| `WITH RECURSIVE` | | Allows the CTE to refer to itself |
+| `countdown(val)` | | The CTE name and its column names |
+| **Non-recursive term** | `SELECT 3` | Runs **once** and supplies the first row |
+| `UNION` / `UNION ALL` | | Joins the two terms (topic 62) |
+| **Recursive term** | `SELECT val - 1 FROM countdown WHERE val > 1` | Runs **again and again**, each time on the previous round's rows |
+| **Stopping condition** | `WHERE val > 1` | Makes the recursive term return **no rows** eventually |
+| Outer `SELECT` | `SELECT val FROM countdown` | Reads the finished result |
+
+### `UNION` vs `UNION ALL`
+| | `UNION` | `UNION ALL` |
+|---|---|---|
+| **Duplicate rows** | Removed (also across rounds) | Kept |
+| **Protects against some loops** | Sometimes (topic 174) | ❌ No |
+| **Speed** | Slower (must compare rows) | Faster |
+| **Use when** | Duplicates are possible and unwanted | Rows can't repeat, or you want to count paths |
+
+### What ends the recursion
+Postgres stops when the recursive term returns **zero new rows**. In the countdown, once `val` is `1`, the test `1 > 1` is false, so nothing is produced.
+
+### Rules for the recursive term
+| Rule | Why |
+|---|---|
+| Refer to the CTE **once** | It reads the previous round's rows |
+| No aggregates (`COUNT`, `SUM`) in it | Not allowed in the recursive part |
+| No `ORDER BY` or `LIMIT` in it | Not implemented there |
+| Same number of columns, and the **same types**, as the base | Otherwise you get an error (topic 173) |
+
+### Versus plain `generate_series`
+For a simple sequence, you don't need recursion:
+```sql
+SELECT generate_series(3, 1, -1) AS val;
+```
+**Output:** `3`, `2`, `1`. Use recursion when each row depends on a **previous row's data**, and not just a counter.
+
+> ⚠️ **Warning:** **No stopping condition means an endless loop.** Before experimenting, protect yourself with a timeout: `SET statement_timeout = '5s';` (topic 174).
+
+> ⚠️ **Warning:** Rows come out in the order generated, but SQL doesn't promise it. Add `ORDER BY` in the outer query when order matters.
+
+> ⚠️ **Warning:** The `RECURSIVE` keyword is needed **once**, right after `WITH`, even if only one of several CTEs is recursive.
+
+> 🏆 **Golden Rule:** **A recursive CTE is a starting query, plus a query that builds on the previous round, plus a way to stop.** If you can name all three, you can write one.
