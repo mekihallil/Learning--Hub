@@ -494,3 +494,146 @@ SELECT generate_series(3, 1, -1) AS val;
 > ⚠️ **Warning:** The `RECURSIVE` keyword is needed **once**, right after `WITH`, even if only one of several CTEs is recursive.
 
 > 🏆 **Golden Rule:** **A recursive CTE is a starting query, plus a query that builds on the previous round, plus a way to stop.** If you can name all three, you can write one.
+
+
+
+## 🪜 166. Recursive CTE's Step by Step
+
+**What it does:** Walks through **exactly how Postgres evaluates** a recursive CTE, using a **working table** that holds only the **previous round's rows**.
+**Why it is used:** Most recursive-CTE mistakes come from a wrong mental picture. Once you see the rounds, the behavior is easy to predict.
+**When to use it:** Before writing any recursive query, and whenever one returns something surprising.
+
+**Analogy:** A **relay race with a baton.** Each runner (round) starts from where the **previous runner** finished, not from the beginning, and the finishing line (no new rows) ends the race.
+
+### The algorithm
+| Step | What Postgres does |
+|---|---|
+| 1 | Run the **non-recursive term** once. Its rows go into the **result** and into the **working table** |
+| 2 | Run the **recursive term**, where the CTE name means **the working table only** (the last round's rows) |
+| 3 | Add the new rows to the **result**. They also **replace** the working table |
+| 4 | Repeat steps 2 and 3 until the recursive term returns **no rows** |
+| 5 | Hand the **whole result** to the outer query |
+
+### Trace of the countdown from topic 170
+```
+SELECT 3
+UNION
+SELECT val - 1 FROM countdown WHERE val > 1
+```
+| Round | Working table (input) | Recursive term output | Result so far |
+|---|---|---|---|
+| 0 (base) | | 3 | 3 |
+| 1 | 3 | 3 > 1, so 2 | 3, 2 |
+| 2 | 2 | 2 > 1, so 1 | 3, 2, 1 |
+| 3 | 1 | 1 > 1 is false, so **nothing** | **stop** |
+
+### See the rounds with a counter column
+```sql
+WITH RECURSIVE countdown(val, round) AS (
+  SELECT 3, 0
+  UNION
+  SELECT val - 1, round + 1 FROM countdown WHERE val > 1
+)
+SELECT round, val FROM countdown ORDER BY round;
+```
+**Output:**
+```
+ round | val
+-------+-----
+     0 |   3
+     1 |   2
+     2 |   1
+(3 rows)
+```
+
+### Example 2: a running total
+```sql
+WITH RECURSIVE totals(n, running_total) AS (
+  SELECT 1, 1
+  UNION ALL
+  SELECT n + 1, running_total + (n + 1)
+  FROM totals
+  WHERE n < 5
+)
+SELECT n, running_total FROM totals;
+```
+**Output:**
+```
+ n | running_total
+---+---------------
+ 1 |             1
+ 2 |             3
+ 3 |             6
+ 4 |            10
+ 5 |            15
+(5 rows)
+```
+| Round | Working table `(n, total)` | New row |
+|---|---|---|
+| 0 | | (1, 1) |
+| 1 | (1, 1) | (2, 1 + 2 = 3) |
+| 2 | (2, 3) | (3, 3 + 3 = 6) |
+| 3 | (3, 6) | (4, 6 + 4 = 10) |
+| 4 | (4, 10) | (5, 10 + 5 = 15) |
+| 5 | (5, 15) | `5 < 5` is false, so **stop** |
+
+The recursive term **carries data forward**: each new row is built from the previous one's `running_total`.
+
+### The recursive term sees **only the last round**
+It doesn't re-read the whole result. That's why the work per round stays small.
+
+### The stopping condition checks the **previous** row
+```sql
+WITH RECURSIVE doubling(n) AS (
+  SELECT 1
+  UNION ALL
+  SELECT n * 2 FROM doubling WHERE n < 100
+)
+SELECT n FROM doubling;
+```
+**Output:**
+```
+  n
+-----
+   1
+   2
+   4
+   8
+  16
+  32
+  64
+ 128
+(8 rows)
+```
+The result **overshoots** to `128`. At `64`, the test `64 < 100` passes, so `128` is produced. Then at `128`, `128 < 100` fails, which stops it. To keep the result at or under 100, test the **new** value: `SELECT n * 2 FROM doubling WHERE n * 2 <= 100`.
+
+### An emergency brake: `LIMIT` on the outer query
+PostgreSQL evaluates a recursive CTE **lazily**, only as far as the outer query needs. This stops even a CTE with no end:
+```sql
+WITH RECURSIVE forever(n) AS (
+  SELECT 1
+  UNION ALL
+  SELECT n + 1 FROM forever
+)
+SELECT n FROM forever LIMIT 5;
+```
+**Output:**
+```
+ n
+---
+ 1
+ 2
+ 3
+ 4
+ 5
+(5 rows)
+```
+Treat this as a safety net while experimenting, not a design. Always write a real stopping condition.
+
+> ⚠️ **Warning:** **Data from rounds earlier than the last isn't visible** to the recursive term. If you need the history (for example, to avoid revisiting a node), carry it along in a column (topic 174).
+
+> ⚠️ **Warning:** `SELECT n * 2 ... WHERE n < 100` tests the **old** row. Check whether you want to stop **before** or **after** crossing the limit.
+
+> ⚠️ **Warning:** `LIMIT` on the outer query can hide a missing stopping condition, and the same query would loop forever without it in another database.
+
+> 🏆 **Golden Rule:** **Round 0 is the base. Every later round uses only the previous round's rows. The loop ends when a round adds nothing.**
