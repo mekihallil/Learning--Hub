@@ -1,4 +1,4 @@
-## 🏆 165. Most Popular Users
+## 🏆 170. Most Popular Users
 
 **What it does:** Sets up a realistic problem: find the **most popular users**, where popularity means **how often a user is tagged**. The tags live in **two separate tables**, so no single `SELECT` can rank them yet.
 **Why it is used:** Real data is often split across tables (old designs, imports, different features). Combining it is a skill you'll need again and again.
@@ -123,7 +123,7 @@ Both tables have 6 rows, so **12 tags** in total.
 
 
 
-## 🧩 166. A Possible Solution for Merging Tables
+## 🧩 171. A Possible Solution for Merging Tables
 
 **What it does:** Solves topic 165 by **stacking** both tag tables into one list with `UNION ALL`, then joining and counting. It also shows the classic `UNION` mistake that silently gives the wrong answer.
 **Why it is used:** "Stack, then summarize" is the standard way to analyze data that's split across tables of the same shape.
@@ -321,7 +321,7 @@ Every question about "all tags" repeats the same `UNION ALL` block. Topic 167 na
 
 
 
-## 🪟 167. Creating a View
+## 🪟 172. Creating a View
 
 **What it does:** A **view** is a **saved query with a name**. After `CREATE VIEW`, you can `SELECT` from it exactly as if it were a table, and the saved query runs each time.
 **Why it is used:** The merge from topic 166 is long. A view lets you write it **once** and use a short name everywhere.
@@ -472,7 +472,7 @@ This prints the `SELECT` that the view will run. In `psql`, `\d+ all_tags` also 
 
 
 
-## 🤔 168. When to Use a View
+## 🤔 173. When to Use a View
 
 **What it does:** Explains when a view is the right tool, when it isn't, and how it compares with a **materialized view**, which **does** store its results.
 **Why it is used:** A view feels like a free speed-up, but it isn't one. Knowing what it really does keeps you from using it for the wrong job.
@@ -620,7 +620,7 @@ The saved copy was **stale** until the `REFRESH`. (The `ROLLBACK` undid the test
 
 
 
-## 🛠️ 169. Deleting and Changing Views
+## 🛠️ 174. Deleting and Changing Views
 
 **What it does:** Shows how to **drop** a view, **replace** its definition, **rename** it or its columns, and what happens when other objects (or underlying tables) depend on it.
 **Why it is used:** Requirements change. You'll need to add a column, fix the query, or remove a view without breaking everything built on it.
