@@ -791,3 +791,186 @@ Everyone reachable from user 1, however deep. `UNION` also merges the repeats (s
 > ⚠️ **Warning:** Index the join column (`follow_demo(follower_id)` here, covered by the primary key) because the recursive term runs a join **every round**.
 
 > 🏆 **Golden Rule:** **If the depth isn't known in advance, a join can't do it, and a loop in your app is slow.** That's the job for a recursive CTE.
+
+
+
+
+
+## 🚶 168. Walking Through Recursion
+
+**What it does:** Traces the suggestion query from topic 173 **round by round**, and then shows how to protect recursion from **cycles** and runaway queries.
+**Why it is used:** Seeing the working table change each round turns recursion from magic into arithmetic.
+**When to use it:** When debugging a recursive query, or before running one on a real, loopy graph.
+
+**Analogy:** **Watching the ripples spread**, ring by ring, and then putting a fence around the pond so the water can't flow in a circle forever.
+
+**Data:** `follow_demo` (topic 172). Edges, written as follower to leader: 1→2, 1→3, 2→4, 3→4, 3→5, 4→6, 5→6, 5→7, 6→8, 7→8, 8→9.
+
+### The query, with `UNION ALL`
+```sql
+WITH RECURSIVE reachable(user_id, depth) AS (
+  SELECT leader_id, 1
+  FROM follow_demo
+  WHERE follower_id = 1
+  UNION ALL
+  SELECT f.leader_id, r.depth + 1
+  FROM follow_demo AS f
+  JOIN reachable AS r ON f.follower_id = r.user_id
+  WHERE r.depth < 3
+)
+SELECT depth AS round,
+       COUNT(*) AS rows_added,
+       ARRAY_AGG(user_id ORDER BY user_id) AS users
+FROM reachable
+GROUP BY depth
+ORDER BY depth;
+```
+**Output:**
+```
+ round | rows_added |    users
+-------+------------+-------------
+     1 |          2 | {2,3}
+     2 |          3 | {4,4,5}
+     3 |          4 | {6,6,6,7}
+(3 rows)
+```
+
+### The walkthrough
+**Round 0 (the base term).** User 1 follows 2 and 3.
+```
+Working table:  (2, depth 1)  (3, depth 1)
+Result so far:  2 rows
+```
+**Round 1.** For each working-table row, find who that user follows:
+
+| Working row | Their edges | New rows |
+|---|---|---|
+| (2, 1) | 2→4 | (4, 2) |
+| (3, 1) | 3→4, 3→5 | (4, 2), (5, 2) |
+
+```
+New working table:  (4,2) (4,2) (5,2)        ← user 4 appears TWICE
+Result so far:      5 rows
+```
+**Round 2.** `depth` is 2, and `2 < 3` passes:
+
+| Working row | Their edges | New rows |
+|---|---|---|
+| (4, 2) | 4→6 | (6, 3) |
+| (4, 2) | 4→6 | (6, 3) |
+| (5, 2) | 5→6, 5→7 | (6, 3), (7, 3) |
+
+```
+New working table:  (6,3) (6,3) (6,3) (7,3)
+Result so far:      9 rows
+```
+**Round 3.** The working rows have `depth = 3`, and `3 < 3` is **false**, so the recursive term returns **nothing**. **Recursion stops**, and the outer query sees all **9 rows**.
+
+### The picture
+```
+Round 0:   2   3
+           │ ╲ │ ╲
+Round 1:   4   4   5
+           │   │  ╱ ╲
+Round 2:   6   6  6   7
+```
+With `UNION ALL` every **route** is its own row, which is why `6` appears three times. With `UNION`, the repeats are merged each round:
+
+| | `UNION ALL` | `UNION` |
+|---|---|---|
+| Round 1 rows | (4,2) (4,2) (5,2) | (4,2) (5,2) |
+| Round 2 rows | (6,3) x3, (7,3) | (6,3) (7,3) |
+| **Total rows** | **9** | **6** |
+| Work per round | Grows with the number of routes | Stays small |
+
+### Why this matters for speed
+On a densely connected graph, the number of **routes** grows explosively with depth, and `UNION ALL` keeps every one. `UNION` keeps each `(user, depth)` once, so the work stays manageable.
+
+### Danger: cycles
+Add an edge back to the start: user 9 follows user 1. Now the network is a **loop**:
+```
+1 → 2 → 4 → 6 → 8 → 9 → 1 → 2 → ...
+```
+A recursive query with no depth limit would **never end**, because the loop never stops producing new rows.
+
+### Guard 1: a depth limit (used above)
+`WHERE r.depth < 3` guarantees an end.
+
+### Guard 2: remember the path, and never revisit a node
+Carry the nodes visited so far in an array:
+```sql
+BEGIN;
+
+INSERT INTO follow_demo (follower_id, leader_id) VALUES (9, 1);
+
+WITH RECURSIVE walk(user_id, depth, path) AS (
+  SELECT leader_id, 1, ARRAY[follower_id, leader_id]
+  FROM follow_demo
+  WHERE follower_id = 1
+  UNION ALL
+  SELECT f.leader_id, w.depth + 1, w.path || f.leader_id
+  FROM follow_demo AS f
+  JOIN walk AS w ON f.follower_id = w.user_id
+  WHERE NOT f.leader_id = ANY (w.path)
+)
+SELECT COUNT(*) AS paths,
+       COUNT(DISTINCT user_id) AS users,
+       MAX(depth) AS longest
+FROM walk;
+
+ROLLBACK;
+```
+**Output:**
+```
+BEGIN
+INSERT 0 1
+ paths | users | longest
+-------+-------+---------
+    17 |     8 |       5
+(1 row)
+```
+The query ended even though the data has a loop. When a branch reaches user 9 (depth 5), the next step would revisit user 1, which is already in its `path`, so `NOT f.leader_id = ANY (w.path)` blocks it. `ROLLBACK` removed the extra edge, so your table is back to 11 rows.
+
+On **PostgreSQL 14 and newer**, the `CYCLE` clause does this for you: `CYCLE user_id SET is_cycle USING path`. Check the docs for your version.
+
+### Guard 3: a timeout while you experiment
+```sql
+SET statement_timeout = '5s';
+```
+**Output:**
+```
+SET
+```
+A runaway query is **cancelled** after five seconds with `ERROR: canceling statement due to statement timeout`. Reset it when you're done:
+```sql
+RESET statement_timeout;
+```
+
+### Guard 4: stop early when you only need a few rows
+`LIMIT` on the **outer** query stops evaluation as soon as enough rows exist (topic 171). It works as a brake, but isn't a substitute for a real stopping condition.
+
+### Debugging checklist
+| Symptom | Likely cause |
+|---|---|
+| Runs forever, or hits the timeout | No stopping condition, or a **cycle** |
+| Same user appears many times | `UNION ALL` with several routes. Use `UNION`, `DISTINCT`, or `MIN(depth)` |
+| Results stop too early | The depth limit is too small, or the stopping test checks the wrong row |
+| Wrong results | A join in the recursive term on the wrong column |
+| Slow | A missing index on the join column, or a huge number of routes |
+
+### Clean up
+```sql
+DROP TABLE IF EXISTS follow_demo;
+```
+**Output:**
+```
+DROP TABLE
+```
+
+> ⚠️ **Warning:** **Cycles are normal in real data** (mutual follows are a cycle of length 2). Guard against them **before** running on production data.
+
+> ⚠️ **Warning:** A growing `path` array costs memory on every row. On big graphs, prefer `UNION` or the `CYCLE` clause over long arrays.
+
+> ⚠️ **Warning:** Recursive queries can be heavy. Test with `EXPLAIN` (topic 154), and **limit the depth** in any query exposed to users.
+
+> 🏆 **Golden Rule:** **Walk through the rounds on paper, then fence the loop.** A depth limit or a visited-path check is what makes a recursive query safe to run.
