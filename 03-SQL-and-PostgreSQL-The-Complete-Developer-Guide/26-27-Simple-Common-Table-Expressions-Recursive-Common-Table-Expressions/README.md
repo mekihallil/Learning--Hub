@@ -974,3 +974,205 @@ DROP TABLE
 > ⚠️ **Warning:** Recursive queries can be heavy. Test with `EXPLAIN` (topic 154), and **limit the depth** in any query exposed to users.
 
 > 🏆 **Golden Rule:** **Walk through the rounds on paper, then fence the loop.** A depth limit or a visited-path check is what makes a recursive query safe to run.
+
+
+
+
+
+## ✍️ 169. Writing the Query
+
+**What it does:** Builds the **friend-suggestion query** one piece at a time: the starting rows, the recursive step, the stopping condition, and a final `SELECT` that adds usernames and ranks the results.
+**Why it is used:** Writing a recursive query in stages (and **running each stage**) is the reliable way to get one right.
+**When to use it:** As the template for any "start here, then keep following links" query.
+
+**Analogy:** **Building with LEGO in layers.** Lay the base, check it holds, add the next layer, and only then add the roof.
+
+**Data:** the `follow_demo` table from topic 172, and the seed `users` from topic 135 (user 1 is `monahan93`).
+
+### Stage 1: the starting rows (the base case)
+Who does user 1 follow directly?
+```sql
+SELECT leader_id AS user_id, 1 AS depth
+FROM follow_demo
+WHERE follower_id = 1;
+```
+**Output:**
+```
+ user_id | depth
+---------+-------
+       2 |     1
+       3 |     1
+(2 rows)
+```
+`depth` records how many steps from user 1. Run this **by itself** before going on.
+
+### Stage 2: the recursive step
+Take the rows from the last round, and find who **they** follow:
+```sql
+SELECT f.leader_id, r.depth + 1
+FROM follow_demo AS f
+JOIN reachable AS r ON f.follower_id = r.user_id;
+```
+`reachable` is the CTE we're defining, so this can't run on its own yet. It says: "for each person found last round, follow their links, and add one to the depth."
+
+### Stage 3: assemble it, with a stopping condition
+```sql
+WITH RECURSIVE reachable(user_id, depth) AS (
+  SELECT leader_id, 1
+  FROM follow_demo
+  WHERE follower_id = 1
+
+  UNION
+
+  SELECT f.leader_id, r.depth + 1
+  FROM follow_demo AS f
+  JOIN reachable AS r ON f.follower_id = r.user_id
+  WHERE r.depth < 3
+)
+SELECT user_id, depth
+FROM reachable
+ORDER BY depth, user_id;
+```
+**Output:**
+```
+ user_id | depth
+---------+-------
+       2 |     1
+       3 |     1
+       4 |     2
+       5 |     2
+       6 |     3
+       7 |     3
+(6 rows)
+```
+`WHERE r.depth < 3` is the **stopping condition**: it stops after three steps. Without it, the query would also follow the chain on to users 8 and 9.
+
+### Stage 4: the final `SELECT`, with names, and only real suggestions
+Users 2 and 3 are **already followed** (depth 1), so suggest only people at depth 2 or more:
+```sql
+WITH RECURSIVE reachable(user_id, depth) AS (
+  SELECT leader_id, 1
+  FROM follow_demo
+  WHERE follower_id = 1
+  UNION
+  SELECT f.leader_id, r.depth + 1
+  FROM follow_demo AS f
+  JOIN reachable AS r ON f.follower_id = r.user_id
+  WHERE r.depth < 3
+)
+SELECT u.username, MIN(r.depth) AS hops
+FROM reachable AS r
+JOIN users AS u ON u.id = r.user_id
+GROUP BY u.id
+HAVING MIN(r.depth) > 1
+ORDER BY hops, u.username;
+```
+**Output:**
+```
+ username  | hops
+-----------+------
+ 99stroman |    2
+ alyson14  |    2
+ gwen20    |    3
+ rosalia64 |    3
+(4 rows)
+```
+`MIN(r.depth)` keeps each person's **shortest** route, and `HAVING` drops the ones already followed (topic 56).
+
+### Variation: rank by how many routes lead there
+Switch to `UNION ALL` so that every route stays as its own row, then count them. The more routes, the stronger the suggestion.
+```sql
+WITH RECURSIVE reachable(user_id, depth) AS (
+  SELECT leader_id, 1
+  FROM follow_demo
+  WHERE follower_id = 1
+  UNION ALL
+  SELECT f.leader_id, r.depth + 1
+  FROM follow_demo AS f
+  JOIN reachable AS r ON f.follower_id = r.user_id
+  WHERE r.depth < 3
+)
+SELECT u.username, r.depth, COUNT(*) AS routes
+FROM reachable AS r
+JOIN users AS u ON u.id = r.user_id
+WHERE r.depth > 1
+GROUP BY u.id, r.depth
+ORDER BY r.depth, routes DESC, u.username;
+```
+**Output:**
+```
+ username  | depth | routes
+-----------+-------+--------
+ 99stroman |     2 |      2
+ alyson14  |     2 |      1
+ gwen20    |     3 |      3
+ rosalia64 |     3 |      1
+(4 rows)
+```
+`99stroman` is reached two ways (1, then 2, then 4, and 1, then 3, then 4), and `gwen20` three ways.
+
+### A different start user
+Change the base query, or pass it from your app:
+```sql
+WHERE follower_id = 5
+```
+In `psql` you can use a variable: `\set start 5`, then `WHERE follower_id = :start`.
+
+### Common errors
+**The base and recursive terms have different types:**
+```sql
+WITH RECURSIVE t(n) AS (
+  SELECT 1
+  UNION ALL
+  SELECT n * 1.5 FROM t WHERE n < 5
+)
+SELECT * FROM t;
+```
+**Output:**
+```
+ERROR:  recursive query "t" column 1 has type integer in non-recursive term but type numeric overall
+LINE 2:   SELECT 1
+                 ^
+HINT:  Cast the output of the non-recursive term to the correct type.
+```
+**Fix:** `SELECT 1::numeric`.
+
+**An aggregate in the recursive term:**
+```sql
+WITH RECURSIVE t(n) AS (
+  SELECT 1
+  UNION ALL
+  SELECT MAX(n) + 1 FROM t WHERE n < 5
+)
+SELECT * FROM t;
+```
+**Output:**
+```
+ERROR:  aggregate functions are not allowed in a recursive query's recursive term
+```
+Do aggregates in the **outer** query instead.
+
+| Mistake | Symptom |
+|---|---|
+| No stopping condition | Runs forever (or until the timeout) |
+| Forgetting `RECURSIVE` | `ERROR: relation "reachable" does not exist` |
+| Different column types | The "has type integer ... but type numeric" error above |
+| Joining the wrong column | Wrong or empty results |
+| `COUNT(*)` after a `LEFT JOIN` | Counts empty rows (topic 53) |
+
+### The writing recipe
+| Step | Do |
+|---|---|
+| 1 | Write and run the **base** query alone |
+| 2 | Add the recursive term, with an **explicit depth limit** |
+| 3 | Run it with a plain `SELECT` over the CTE, and check the rows |
+| 4 | Only then join, group, and rank |
+| 5 | Decide between `UNION` and `UNION ALL` |
+
+> ⚠️ **Warning:** **Always set a depth limit while developing.** You can remove it later, once you know the graph has no loops.
+
+> ⚠️ **Warning:** `UNION` removes **whole-row** duplicates. Because `depth` is part of the row, the same person reached at **different depths** isn't a duplicate. Use `MIN(depth)` to collapse them.
+
+> ⚠️ **Warning:** Don't suggest the user to themselves. In a graph with cycles, add `AND f.leader_id <> 1`.
+
+> 🏆 **Golden Rule:** **Base query, recursive step, stopping condition, final `SELECT`.** Build them in that order, and run every stage.
