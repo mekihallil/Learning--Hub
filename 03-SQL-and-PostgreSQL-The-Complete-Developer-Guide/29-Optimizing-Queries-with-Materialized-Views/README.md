@@ -61,3 +61,90 @@ DROP MATERIALIZED VIEW
 > ⚠️ **Warning:** The stored data goes **stale**. Decide how often to refresh (topic 179).
 
 > 🏆 **Golden Rule:** **A materialized view trades freshness for speed.** Use it when the same slow answer is read again and again.
+
+
+
+
+## 📅 176. Grouping by Week
+
+**What it does:** `date_trunc('week', timestamp)` rounds a timestamp **down to the start of its week** (a Monday), so rows from the same week share one value you can `GROUP BY`.
+**Why it is used:** Reports are usually "per week" or "per month," not per exact second.
+**When to use it:** Any activity-over-time question.
+
+**Analogy:** Sorting receipts into **weekly envelopes**.
+
+### Set up dated data
+This spreads the rows over several weeks. `SET TIME ZONE` matters, because week boundaries depend on the time zone:
+```sql
+SET TIME ZONE 'UTC';
+
+UPDATE posts SET created_at = (CASE id
+  WHEN 1 THEN '2026-10-06 10:00+00' WHEN 2 THEN '2026-10-07 10:00+00'
+  WHEN 3 THEN '2026-10-08 10:00+00' WHEN 4 THEN '2026-10-13 10:00+00'
+  WHEN 5 THEN '2026-10-14 10:00+00' WHEN 6 THEN '2026-10-15 10:00+00'
+  WHEN 7 THEN '2026-10-16 10:00+00' WHEN 8 THEN '2026-10-27 10:00+00'
+  WHEN 9 THEN '2026-10-28 10:00+00' WHEN 10 THEN '2026-10-29 10:00+00'
+  WHEN 11 THEN '2026-10-30 10:00+00' ELSE '2026-11-02 10:00+00' END)::timestamptz;
+
+UPDATE comments SET created_at = (CASE id
+  WHEN 1 THEN '2026-10-06 10:00+00' WHEN 2 THEN '2026-10-07 10:00+00'
+  WHEN 3 THEN '2026-10-14 10:00+00' WHEN 4 THEN '2026-10-14 10:00+00'
+  ELSE '2026-10-28 10:00+00' END)::timestamptz;
+
+UPDATE likes SET created_at = (CASE
+  WHEN id BETWEEN 1 AND 5 THEN '2026-10-07 10:00+00'
+  WHEN id BETWEEN 6 AND 8 THEN '2026-10-08 10:00+00'
+  WHEN id BETWEEN 9 AND 13 THEN '2026-10-14 10:00+00'
+  WHEN id = 14 THEN '2026-10-16 10:00+00'
+  ELSE '2026-10-29 10:00+00' END)::timestamptz;
+```
+**Output:**
+```
+SET
+UPDATE 12
+UPDATE 5
+UPDATE 17
+```
+
+### Group posts by week
+```sql
+SELECT date_trunc('week', created_at)::date AS week_start, COUNT(*) AS posts
+FROM posts
+GROUP BY week_start
+ORDER BY week_start;
+```
+**Output:**
+```
+ week_start | posts
+------------+-------
+ 2026-10-05 |     3
+ 2026-10-12 |     4
+ 2026-10-26 |     4
+ 2026-11-02 |     1
+(4 rows)
+```
+Run the same query on `comments` and `likes`, and expect:
+
+| week_start | posts | comments | likes |
+|---|---|---|---|
+| 2026-10-05 | 3 | 2 | 8 |
+| 2026-10-12 | 4 | 2 | 6 |
+| 2026-10-19 | **missing** | **missing** | **missing** |
+| 2026-10-26 | 4 | 1 | 3 |
+| 2026-11-02 | 1 | 0 | 0 |
+
+Week `2026-10-19` has no rows, so `GROUP BY` can't show it (topic 177).
+
+### Other units
+| Write | Rounds down to |
+|---|---|
+| `date_trunc('day', ts)` | Midnight |
+| `date_trunc('week', ts)` | **Monday** 00:00 |
+| `date_trunc('month', ts)` | The 1st of the month |
+| `date_trunc('year', ts)` | January 1st |
+
+> ⚠️ **Warning:** On a `timestamptz`, `date_trunc` uses your **session time zone**. Different zones can put the same moment in different weeks.
+
+> ⚠️ **Warning:** Weeks start on **Monday**, and weeks with no rows **disappear** from `GROUP BY` results.
+
+> 🏆 **Golden Rule:** **`date_trunc` turns a moment into a bucket.** Group by the bucket.
