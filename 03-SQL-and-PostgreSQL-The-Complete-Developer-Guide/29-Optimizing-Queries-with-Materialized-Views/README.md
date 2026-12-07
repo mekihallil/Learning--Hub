@@ -148,3 +148,79 @@ Week `2026-10-19` has no rows, so `GROUP BY` can't show it (topic 177).
 > ⚠️ **Warning:** Weeks start on **Monday**, and weeks with no rows **disappear** from `GROUP BY` results.
 
 > 🏆 **Golden Rule:** **`date_trunc` turns a moment into a bucket.** Group by the bucket.
+
+
+
+
+
+## 🔁 177. Reminder on Left Joins
+
+**What it does:** Shows how a **`LEFT JOIN`** (topic 42) fills the **empty weeks** from topic 176, by starting from a full list of weeks and attaching the counts.
+**Why it is used:** An inner join, or a plain `GROUP BY`, drops weeks with no activity. A report with missing weeks is misleading.
+**When to use it:** Any time every item in a list must appear, even with no matches.
+
+**Analogy:** A **class roll call**. Everyone is on the list, whether or not they handed in homework.
+
+### Step 1: a list of every week
+```sql
+SELECT generate_series('2026-10-05'::date, '2026-11-02'::date, interval '1 week')::date AS week_start;
+```
+**Output:**
+```
+ week_start
+------------
+ 2026-10-05
+ 2026-10-12
+ 2026-10-19
+ 2026-10-26
+ 2026-11-02
+(5 rows)
+```
+
+### Step 2: left join the counts
+```sql
+WITH weeks AS (
+  SELECT generate_series('2026-10-05'::date, '2026-11-02'::date, interval '1 week')::date AS week_start
+),
+posts_per_week AS (
+  SELECT date_trunc('week', created_at)::date AS week_start, COUNT(*) AS posts
+  FROM posts
+  GROUP BY 1
+)
+SELECT w.week_start, COALESCE(p.posts, 0) AS posts
+FROM weeks AS w
+LEFT JOIN posts_per_week AS p USING (week_start)
+ORDER BY w.week_start;
+```
+**Output:**
+```
+ week_start | posts
+------------+-------
+ 2026-10-05 |     3
+ 2026-10-12 |     4
+ 2026-10-19 |     0
+ 2026-10-26 |     4
+ 2026-11-02 |     1
+(5 rows)
+```
+`2026-10-19` is back, with `0`. `COALESCE(x, 0)` turns the missing `NULL` into `0` (topic 71).
+
+### Join types, for this job
+| Join | Weeks with no posts |
+|---|---|
+| `JOIN` | ❌ Dropped (4 rows) |
+| `LEFT JOIN` from the weeks list | ✅ Kept, with `NULL`, so `COALESCE` to 0 |
+
+### The pattern
+```
+1. Build the full list         (the left side)
+2. Summarize each table ONCE   (one row per week)
+3. LEFT JOIN the summaries     (then COALESCE the gaps)
+```
+Summarizing **before** joining stops rows from multiplying (topic 71).
+
+> ⚠️ **Warning:** After a `LEFT JOIN`, `COUNT(*)` counts the empty row too. Use `COUNT(column)` from the joined table (topic 53).
+
+> ⚠️ **Warning:** A `WHERE` on a right-table column can quietly turn a `LEFT JOIN` back into an inner join (topic 43).
+
+> 🏆 **Golden Rule:** **Start from the complete list, then `LEFT JOIN` the data to it.**
