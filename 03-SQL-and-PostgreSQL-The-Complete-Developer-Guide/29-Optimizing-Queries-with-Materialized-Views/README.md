@@ -301,3 +301,122 @@ Summarize each table **once**, then join (the pattern from topic 177). Even then
 > ⚠️ **Warning:** Test performance on **realistic row counts**. Small seed data hides slow shapes.
 
 > 🏆 **Golden Rule:** **If the plan shows `loops=` equal to your row count, you're doing the work again and again.**
+
+
+
+
+
+
+## 🔄 179. Creating and Refreshing Materialized Views
+
+**What it does:** Saves the weekly report from topic 178 as a **materialized view**, so reading it is instant, and shows how to **refresh** it when the data changes.
+**Why it is used:** The expensive query runs **once per refresh**, not once per read.
+**When to use it:** Reports read often, changed rarely, where slightly stale data is fine.
+
+**Analogy:** Reprinting the **weekly report** every morning, instead of recalculating it for every reader.
+
+### Create it
+```sql
+CREATE MATERIALIZED VIEW weekly_activity AS
+WITH bounds AS (
+  SELECT date_trunc('week', MIN(created_at))::date AS first_week,
+         date_trunc('week', MAX(created_at))::date AS last_week
+  FROM posts
+),
+weeks AS (
+  SELECT generate_series(first_week, last_week, interval '1 week')::date AS week_start
+  FROM bounds
+)
+SELECT
+  w.week_start,
+  (SELECT COUNT(*) FROM posts p    WHERE date_trunc('week', p.created_at)::date = w.week_start) AS posts,
+  (SELECT COUNT(*) FROM comments c WHERE date_trunc('week', c.created_at)::date = w.week_start) AS comments,
+  (SELECT COUNT(*) FROM likes l    WHERE date_trunc('week', l.created_at)::date = w.week_start) AS likes
+FROM weeks AS w;
+```
+**Output:**
+```
+SELECT 5
+```
+```sql
+SELECT * FROM weekly_activity ORDER BY week_start;
+```
+**Output:** the same 5 rows as topic 178, now read from **stored data**.
+
+### It goes stale, then you refresh
+```sql
+BEGIN;
+
+INSERT INTO posts (url, user_id, created_at)
+VALUES ('http://temp.jpg', 1, '2026-10-20 10:00+00');
+
+SELECT posts AS saved_copy FROM weekly_activity WHERE week_start = '2026-10-19';
+
+REFRESH MATERIALIZED VIEW weekly_activity;
+
+SELECT posts AS after_refresh FROM weekly_activity WHERE week_start = '2026-10-19';
+
+ROLLBACK;
+```
+**Output:**
+```
+BEGIN
+INSERT 0 1
+ saved_copy
+------------
+          0
+(1 row)
+
+REFRESH MATERIALIZED VIEW
+ after_refresh
+---------------
+             1
+(1 row)
+
+ROLLBACK
+```
+The saved copy missed the new post until the refresh. `ROLLBACK` undid the test.
+
+### Refresh without blocking readers
+A plain `REFRESH` **locks the view** while it rebuilds. `CONCURRENTLY` keeps it readable, but needs a **unique index**:
+```sql
+CREATE UNIQUE INDEX weekly_activity_week_idx ON weekly_activity (week_start);
+
+REFRESH MATERIALIZED VIEW CONCURRENTLY weekly_activity;
+```
+**Output:**
+```
+CREATE INDEX
+REFRESH MATERIALIZED VIEW
+```
+
+### Cheat sheet
+| You want | Write |
+|---|---|
+| Create and fill | `CREATE MATERIALIZED VIEW name AS SELECT ...;` |
+| Create empty, fill later | `... WITH NO DATA;` then refresh |
+| Refresh (locks reads) | `REFRESH MATERIALIZED VIEW name;` |
+| Refresh (readers keep working) | `REFRESH MATERIALIZED VIEW CONCURRENTLY name;` |
+| Index it | `CREATE INDEX ... ON name (col);` |
+| Remove it | `DROP MATERIALIZED VIEW name;` |
+
+### Who refreshes it?
+PostgreSQL **doesn't refresh automatically**. Common choices: a scheduled job (the `pg_cron` extension or your hosting's cron), or a call from your app after big changes. In Prisma, query it with `$queryRaw`, because the schema file doesn't model materialized views.
+
+### Clean up
+```sql
+DROP MATERIALIZED VIEW weekly_activity;
+```
+**Output:**
+```
+DROP MATERIALIZED VIEW
+```
+To get the original seed data back, re-run `seed.sql` (topic 135).
+
+> ⚠️ **Warning:** **The data is only as fresh as the last refresh.** Show "last updated" times to users if it matters.
+
+> ⚠️ **Warning:** `CONCURRENTLY` needs a unique index on plain columns, and the view must already be **populated**.
+
+> ⚠️ **Warning:** A refresh re-runs the whole query. Schedule it for quiet times on big tables.
+
+> 🏆 **Golden Rule:** **Create it once, index it, and refresh on a schedule.** Use `CONCURRENTLY` when people are reading it.
