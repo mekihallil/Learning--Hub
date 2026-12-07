@@ -224,3 +224,80 @@ Summarizing **before** joining stops rows from multiplying (topic 71).
 > ⚠️ **Warning:** A `WHERE` on a right-table column can quietly turn a `LEFT JOIN` back into an inner join (topic 43).
 
 > 🏆 **Golden Rule:** **Start from the complete list, then `LEFT JOIN` the data to it.**
+
+
+
+
+
+## 🐌 178. Writing a Slow Query
+
+**What it does:** Builds the **weekly activity report** (posts, comments, and likes per week) in a way that works but is **slow at scale**, so you can see **why** and what to fix.
+**Why it is used:** You learn to recognize a slow shape before it hits production.
+**When to use it:** As the "before" picture for topic 179.
+
+**Analogy:** **Re-counting the whole warehouse** once for every question, instead of counting once and writing it down.
+
+### The slow query
+```sql
+WITH bounds AS (
+  SELECT date_trunc('week', MIN(created_at))::date AS first_week,
+         date_trunc('week', MAX(created_at))::date AS last_week
+  FROM posts
+),
+weeks AS (
+  SELECT generate_series(first_week, last_week, interval '1 week')::date AS week_start
+  FROM bounds
+)
+SELECT
+  w.week_start,
+  (SELECT COUNT(*) FROM posts p    WHERE date_trunc('week', p.created_at)::date = w.week_start) AS posts,
+  (SELECT COUNT(*) FROM comments c WHERE date_trunc('week', c.created_at)::date = w.week_start) AS comments,
+  (SELECT COUNT(*) FROM likes l    WHERE date_trunc('week', l.created_at)::date = w.week_start) AS likes
+FROM weeks AS w
+ORDER BY w.week_start;
+```
+**Output:**
+```
+ week_start | posts | comments | likes
+------------+-------+----------+-------
+ 2026-10-05 |     3 |        2 |     8
+ 2026-10-12 |     4 |        2 |     6
+ 2026-10-19 |     0 |        0 |     0
+ 2026-10-26 |     4 |        1 |     3
+ 2026-11-02 |     1 |        0 |     0
+(5 rows)
+```
+The answer is correct: the totals are 12 posts, 5 comments, and 17 likes.
+
+### Why it's slow
+```sql
+EXPLAIN ANALYZE <the query above>;
+```
+**Output (the shape; times will differ):**
+```
+ Sort  (...)
+   ->  CTE Scan on weeks w  (...)
+         SubPlan 1
+           ->  Aggregate  (actual time=... loops=5)
+                 ->  Seq Scan on posts p  (actual time=... loops=5)
+                       Filter: ((date_trunc('week'::text, created_at))::date = w.week_start)
+         SubPlan 2 ... Seq Scan on comments c  (... loops=5)
+         SubPlan 3 ... Seq Scan on likes l     (... loops=5)
+ Execution Time: x.xxx ms
+```
+| Problem | Effect |
+|---|---|
+| **`loops=5`** on each subplan | Each table is scanned **once per week**: 5 weeks x 3 tables = **15 scans** |
+| `date_trunc(...)` on the **column** | An index on `created_at` **can't be used** (topic 146) |
+| The work grows with **weeks x rows** | Two years of weeks (104) on millions of rows is painful |
+
+On 34 rows this runs instantly. The shape is the problem, not the size.
+
+### How a faster version works
+Summarize each table **once**, then join (the pattern from topic 177). Even then, a report over millions of rows can take seconds, which is where a materialized view comes in.
+
+> ⚠️ **Warning:** **A correlated subquery runs once per outer row.** Watch `loops=` in `EXPLAIN ANALYZE` (topic 75).
+
+> ⚠️ **Warning:** Test performance on **realistic row counts**. Small seed data hides slow shapes.
+
+> 🏆 **Golden Rule:** **If the plan shows `loops=` equal to your row count, you're doing the work again and again.**
