@@ -240,3 +240,88 @@ Check the Prisma docs for your version.
 > ⚠️ **Warning:** Some commands can't run inside a transaction block, such as `CREATE DATABASE` and `CREATE INDEX CONCURRENTLY`.
 
 > 🏆 **Golden Rule:** **`BEGIN`, do the work, then `COMMIT` or `ROLLBACK`.** Nothing is permanent until `COMMIT`.
+
+
+
+
+## 💥 183. Transaction Cleanup on Crash
+
+**What it does:** Shows that if a connection **dies mid-transaction**, Postgres **rolls the work back automatically**. Half-done changes never survive a crash.
+**Why it is used:** You don't have to write recovery code. Atomicity holds even when things go wrong.
+**When to use it:** Understand it so you can trust transactions, and to spot **stuck** ones.
+
+**Analogy:** A **pencil sketch** left on a desk when the power goes out. When the lights return, the sketch is blank, because only inked work was saved.
+
+### Try it with two terminals
+Start from `Alyson 100`, `Gia 100` (topic 181).
+
+**Terminal 1:** open a transaction, change something, and **don't finish**:
+```sql
+BEGIN;
+UPDATE accounts SET balance = balance - 50 WHERE name = 'Alyson';
+SELECT pg_backend_pid();
+```
+**Output (your number differs):**
+```
+ pg_backend_pid
+----------------
+          48213
+(1 row)
+```
+**Terminal 2:** the open transaction shows up:
+```sql
+SELECT pid, state FROM pg_stat_activity WHERE datname = 'social_app' AND pid <> pg_backend_pid();
+```
+**Output:**
+```
+  pid  |        state
+-------+---------------------
+ 48213 | idle in transaction
+(1 row)
+```
+Now **kill** Terminal 1's connection, as a crash would:
+```sql
+SELECT pg_terminate_backend(48213);
+SELECT balance FROM accounts WHERE name = 'Alyson';
+```
+**Output:**
+```
+ pg_terminate_backend
+----------------------
+ t
+(1 row)
+
+ balance
+---------
+     100
+(1 row)
+```
+The `-50` never became permanent. Terminal 1's next command fails with `FATAL: terminating connection due to administrator command`.
+
+### What really happens
+| Event | Result |
+|---|---|
+| Connection drops, or the app crashes, before `COMMIT` | The transaction is **rolled back** |
+| The whole server crashes | On restart, Postgres replays the **write-ahead log (WAL)** and undoes unfinished work |
+| `COMMIT` already returned | The data is **durable**, and survives a crash |
+
+**Why it's cheap:** changes aren't edited in place. They're **new row versions** (topic 143), and an uncommitted version is simply ignored. `VACUUM` removes it later (topic 144).
+
+### The real danger: transactions that never end
+```sql
+SELECT pid, state, now() - xact_start AS open_for
+FROM pg_stat_activity
+WHERE state = 'idle in transaction'
+ORDER BY open_for DESC;
+```
+Anything listed for **minutes** is a forgotten transaction. It holds locks and stops `VACUUM` from cleaning up. A safety net:
+```sql
+SET idle_in_transaction_session_timeout = '30s';
+```
+Postgres then ends sessions that sit idle inside a transaction for that long.
+
+> ⚠️ **Warning:** **`pg_terminate_backend` is for experiments and emergencies.** It kills a connection immediately.
+
+> ⚠️ **Warning:** A web app that opens a transaction and **waits** (for a user, or an API call) is a classic cause of stuck locks. Keep transactions **short**.
+
+> 🏆 **Golden Rule:** **Nothing counts until `COMMIT`.** Crashes, disconnects, and errors all undo unfinished work for you.
