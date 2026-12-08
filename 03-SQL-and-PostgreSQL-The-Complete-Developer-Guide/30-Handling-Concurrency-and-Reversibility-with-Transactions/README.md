@@ -325,3 +325,127 @@ Postgres then ends sessions that sit idle inside a transaction for that long.
 > ⚠️ **Warning:** A web app that opens a transaction and **waits** (for a user, or an API call) is a classic cause of stuck locks. Keep transactions **short**.
 
 > 🏆 **Golden Rule:** **Nothing counts until `COMMIT`.** Crashes, disconnects, and errors all undo unfinished work for you.
+
+
+
+
+## 🚧 184. Closing Aborted Transactions
+
+**What it does:** When a statement **fails inside a transaction**, the whole transaction becomes **aborted**. Every later command is refused until you end it with `ROLLBACK`. **Savepoints** let you recover partway.
+**Why it is used:** The error `current transaction is aborted` confuses everyone at first. Once you know the rule, it's simple.
+**When to use it:** Whenever a transaction hits an error.
+
+**Analogy:** A **spoiled recipe**. Once a step goes wrong, the kitchen refuses new steps until you clear the counter.
+
+### The aborted state
+```sql
+BEGIN;
+UPDATE accounts SET balance = balance - 50 WHERE name = 'Alyson';
+UPDATE accounts SET balance = balanc + 50 WHERE name = 'Gia';
+```
+**Output:**
+```
+BEGIN
+UPDATE 1
+ERROR:  column "balanc" does not exist
+```
+Even a harmless `SELECT` is now refused:
+```sql
+SELECT * FROM accounts;
+```
+**Output:**
+```
+ERROR:  current transaction is aborted, commands ignored until end of transaction block
+```
+The prompt shows `!` (topic 182). Close it:
+```sql
+ROLLBACK;
+SELECT name, balance FROM accounts ORDER BY id;
+```
+**Output:**
+```
+ROLLBACK
+  name  | balance
+--------+---------
+ Alyson |     100
+ Gia    |     100
+(2 rows)
+```
+The failed transfer left **no trace**, including Alyson's first update.
+
+### `COMMIT` on an aborted transaction is a rollback
+```sql
+COMMIT;
+```
+**Output:**
+```
+ROLLBACK
+```
+Postgres never saves a failed transaction. It reports `ROLLBACK` instead.
+
+### Recover partway with a savepoint
+A **savepoint** is a bookmark inside a transaction:
+```sql
+BEGIN;
+UPDATE accounts SET balance = balance - 50 WHERE name = 'Alyson';
+
+SAVEPOINT before_credit;
+UPDATE accounts SET balance = balanc + 50 WHERE name = 'Gia';   -- fails
+ROLLBACK TO before_credit;                                       -- back to the bookmark
+
+UPDATE accounts SET balance = balance + 50 WHERE name = 'Gia';   -- the corrected step
+COMMIT;
+```
+**Output:**
+```
+BEGIN
+UPDATE 1
+SAVEPOINT
+ERROR:  column "balanc" does not exist
+ROLLBACK
+UPDATE 1
+COMMIT
+```
+```sql
+SELECT name, balance FROM accounts ORDER BY id;
+```
+**Output:**
+```
+  name  | balance
+--------+---------
+ Alyson |      50
+ Gia    |     150
+(2 rows)
+```
+`ROLLBACK TO` undid only the work **after** the savepoint, and the transaction became usable again.
+
+### Cheat sheet
+| State | Prompt | What works |
+|---|---|---|
+| No transaction | `=#` | Anything (autocommit) |
+| In a transaction | `=*#` | Anything, ending with `COMMIT` or `ROLLBACK` |
+| **Aborted** | `=!#` | **Only** `ROLLBACK`, `COMMIT` (acts as rollback), or `ROLLBACK TO savepoint` |
+
+| You want | Write |
+|---|---|
+| Bookmark | `SAVEPOINT name;` |
+| Undo back to it | `ROLLBACK TO name;` |
+| Forget the bookmark | `RELEASE SAVEPOINT name;` |
+
+### In app code
+Catch the error, `ROLLBACK`, and show a friendly message (topic 68). ORMs like Prisma roll back for you when the callback throws.
+
+### Reset the table for later
+```sql
+UPDATE accounts SET balance = 100;
+```
+**Output:**
+```
+UPDATE 2
+```
+
+> ⚠️ **Warning:** **In an aborted transaction, you can't continue.** Retry the **whole** transaction after `ROLLBACK`.
+
+> ⚠️ **Warning:** Savepoints cost a little each time, so don't wrap every statement in one.
+
+> 🏆 **Golden Rule:** **One error aborts the transaction.** `ROLLBACK` clears it, and a savepoint lets you step back instead of starting over.
