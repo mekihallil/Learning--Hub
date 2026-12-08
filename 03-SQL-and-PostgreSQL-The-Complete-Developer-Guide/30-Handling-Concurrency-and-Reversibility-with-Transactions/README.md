@@ -116,3 +116,127 @@ INSERT 0 2
 > ⚠️ **Warning:** Errors aren't only typos. A crash, a lost connection, or a failed constraint between two statements causes the same half-done state.
 
 > 🏆 **Golden Rule:** **Autocommit saves each statement immediately.** Multi-step changes need an explicit transaction.
+
+
+
+
+## 🔓 182. Opening and Closing Transactions
+
+**What it does:** Shows how to **open** (`BEGIN`) and **close** (`COMMIT` or `ROLLBACK`) a transaction, using the transfer from topic 181.
+**Why it is used:** Between `BEGIN` and the end, nothing is permanent. You choose to keep the work or throw it away.
+**When to use it:** Every multi-step change.
+
+**Analogy:** Writing in **pencil** until you press "save." `COMMIT` inks it in, and `ROLLBACK` erases it all.
+
+### A successful transfer
+```sql
+BEGIN;
+
+UPDATE accounts SET balance = balance - 50 WHERE name = 'Alyson';
+UPDATE accounts SET balance = balance + 50 WHERE name = 'Gia';
+
+COMMIT;
+```
+**Output:**
+```
+BEGIN
+UPDATE 1
+UPDATE 1
+COMMIT
+```
+```sql
+SELECT name, balance FROM accounts ORDER BY id;
+```
+**Output:**
+```
+  name  | balance
+--------+---------
+ Alyson |      50
+ Gia    |     150
+(2 rows)
+```
+
+### Changing your mind: `ROLLBACK`
+```sql
+BEGIN;
+
+UPDATE accounts SET balance = balance - 50 WHERE name = 'Alyson';
+SELECT name, balance FROM accounts WHERE name = 'Alyson';
+
+ROLLBACK;
+
+SELECT name, balance FROM accounts WHERE name = 'Alyson';
+```
+**Output:**
+```
+BEGIN
+UPDATE 1
+  name  | balance
+--------+---------
+ Alyson |       0
+(1 row)
+
+ROLLBACK
+  name  | balance
+--------+---------
+ Alyson |      50
+(1 row)
+```
+Inside the transaction **you** see `0`. After `ROLLBACK`, it's back to `50`.
+
+### A constraint failure stops the whole transfer
+```sql
+BEGIN;
+UPDATE accounts SET balance = balance - 80 WHERE name = 'Alyson';
+```
+**Output:**
+```
+BEGIN
+ERROR:  new row for relation "accounts" violates check constraint "accounts_balance_check"
+DETAIL:  Failing row contains (1, Alyson, -30).
+```
+The transaction is now **aborted** (topic 184), so end it with `ROLLBACK;`.
+
+### Other spellings
+| Same as | Alternative |
+|---|---|
+| `BEGIN` | `START TRANSACTION` |
+| `COMMIT` | `END` or `COMMIT TRANSACTION` |
+| `ROLLBACK` | `ABORT` |
+
+### Spot an open transaction in `psql`
+The prompt changes:
+```
+social_app=#     ← no transaction
+social_app=*#    ← inside an open transaction
+social_app=!#    ← inside a FAILED transaction
+```
+
+### Who can see uncommitted work?
+**Only you.** With two terminals open:
+
+| Terminal 1 | Terminal 2 |
+|---|---|
+| `BEGIN;` | |
+| `UPDATE accounts SET balance = 0 WHERE name = 'Gia';` | |
+| | `SELECT balance FROM accounts WHERE name = 'Gia';` shows **150** (the old value) |
+| `COMMIT;` | |
+| | The same `SELECT` now shows **0** |
+
+That's **isolation** (the `I` in ACID). Put Gia back with `UPDATE accounts SET balance = 150 WHERE name = 'Gia';`.
+
+### In your Next.js app
+Prisma wraps several writes in one transaction:
+```tsx
+await db.$transaction([
+  db.account.update({ where: { name: "Alyson" }, data: { balance: { decrement: 50 } } }),
+  db.account.update({ where: { name: "Gia" }, data: { balance: { increment: 50 } } }),
+]);
+```
+Check the Prisma docs for your version.
+
+> ⚠️ **Warning:** **Close every transaction.** One left open holds locks and blocks other users.
+
+> ⚠️ **Warning:** Some commands can't run inside a transaction block, such as `CREATE DATABASE` and `CREATE INDEX CONCURRENTLY`.
+
+> 🏆 **Golden Rule:** **`BEGIN`, do the work, then `COMMIT` or `ROLLBACK`.** Nothing is permanent until `COMMIT`.
