@@ -494,3 +494,100 @@ Write every schema change as a **small, numbered file** that lives in **Git**, a
 > ⚠️ **Warning:** The story isn't only about teams. **Future you** is also a teammate who has forgotten what you did.
 
 > 🏆 **Golden Rule:** **Never change a shared database by hand.** Write a migration, commit it, and run it everywhere.
+
+
+
+
+
+
+## 📄 186. Migration Files
+
+**What it does:** A **migration file** is a small, numbered file holding **one schema change**, usually with an **up** part (apply it) and a **down** part (undo it).
+**Why it is used:** The files are the **history** of your database, in order, stored in Git next to your code.
+**When to use it:** Every time the schema changes: a new table, a new column, an index, a constraint, or moving data.
+
+**Analogy:** **Numbered steps in a recipe.** Anyone following steps 1, 2, 3 in order ends up with the same dish.
+
+### What a migration folder looks like
+```
+migrations/
+├── 001_create_users.sql
+├── 002_create_posts.sql
+└── 003_posts_location.sql
+```
+| Part of the name | Why |
+|---|---|
+| **Number or timestamp** | Sets the **order** (`001` or `20261215103000`) |
+| **Short description** | Says what it does |
+
+### One migration: up and down
+`003_posts_location.sql` replaces `lat` and `lng` with one `location` column (the story from topic 185):
+```sql
+-- UP
+ALTER TABLE posts ADD COLUMN location POINT;
+UPDATE posts SET location = POINT(lng, lat) WHERE lat IS NOT NULL;
+ALTER TABLE posts DROP COLUMN lat, DROP COLUMN lng;
+
+-- DOWN
+ALTER TABLE posts ADD COLUMN lat DOUBLE PRECISION, ADD COLUMN lng DOUBLE PRECISION;
+UPDATE posts SET lng = location[0], lat = location[1] WHERE location IS NOT NULL;
+ALTER TABLE posts DROP COLUMN location;
+```
+The middle line of **up** is the **data migration**. It copies the old coordinates over, so nothing is lost (the mistake on day 5).
+
+### Try the first half safely
+```sql
+BEGIN;
+
+ALTER TABLE posts ADD COLUMN location POINT;
+UPDATE posts SET location = POINT(lng, lat) WHERE lat IS NOT NULL;
+
+SELECT id, location FROM posts WHERE location IS NOT NULL;
+
+ROLLBACK;
+```
+**Output (with the seed from topic 135):**
+```
+BEGIN
+ALTER TABLE
+UPDATE 1
+ id |   location
+----+---------------
+  1 | (139.69,35.68)
+(1 row)
+
+ROLLBACK
+```
+`POINT(x, y)` stores longitude then latitude. `ROLLBACK` removed the column again, so your schema is unchanged.
+
+### How a tool tracks what has run
+It keeps a small table of **applied migrations**:
+```
+ name                  |        run_at
+-----------------------+-----------------------
+ 001_create_users      | 2026-12-01 09:00:00+00
+ 002_create_posts      | 2026-12-01 09:00:01+00
+```
+The tool compares that table with the folder, and runs only the **pending** files: `003_posts_location`.
+
+### Rules for migration files
+| Rule | Why |
+|---|---|
+| **One change per file** | Easy to review, and easy to undo |
+| **Never edit a file that already ran** | Other databases have run the **old** version. Write a **new** migration instead |
+| **Make them run in order** | Later files may depend on earlier ones |
+| **Run each in a transaction** when you can | A failure leaves the schema untouched (topics 180 to 184) |
+| **Include the data** that must move | A schema-only change can lose information |
+| **Commit them with the code** that needs them | Code and schema stay in sync |
+
+### Up and down
+| Part | Job |
+|---|---|
+| **Up** | Applies the change |
+| **Down** | Reverses it. Not every change can be reversed, such as a dropped column whose data is gone |
+
+> ⚠️ **Warning:** A destructive migration (`DROP COLUMN`, `DROP TABLE`) **deletes data for good**. A down migration can recreate the column, but not the lost values. Take a backup first (topic 136).
+
+> ⚠️ **Warning:** `CREATE INDEX CONCURRENTLY` can't run inside a transaction. Some tools need a special setting for it.
+
+> 🏆 **Golden Rule:** **One small, numbered, never-edited file per change.** The folder of files **is** the history of your database.
