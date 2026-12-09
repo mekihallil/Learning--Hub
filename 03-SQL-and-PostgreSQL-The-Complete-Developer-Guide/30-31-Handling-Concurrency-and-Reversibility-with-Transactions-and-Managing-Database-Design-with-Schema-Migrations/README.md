@@ -449,3 +449,48 @@ UPDATE 2
 > ⚠️ **Warning:** Savepoints cost a little each time, so don't wrap every statement in one.
 
 > 🏆 **Golden Rule:** **One error aborts the transaction.** `ROLLBACK` clears it, and a savepoint lets you step back instead of starting over.
+
+
+
+## 📖 185. A Story on Migrations
+
+**What it does:** Tells a story about what goes wrong when you change a database **by hand**, and why **migrations** exist.
+**Why it is used:** Migrations feel like extra paperwork until you've seen the problem they solve.
+**When to use it:** As the "why" before the "how" in topics 186 to 188.
+
+**Analogy:** A group of builders all **remodeling the same house** without a shared plan. One adds a wall, another moves a door, and nobody knows the current layout.
+
+### The story
+| Day | What happens |
+|---|---|
+| 1 | Sam's app stores a post's location as two columns, `lat` and `lng` (topic 119) |
+| 2 | Sam decides one `location` column is better. He opens pgAdmin on his laptop and **edits the table by hand**. His code now reads `location` |
+| 3 | Priya pulls Sam's code. Her database still has `lat` and `lng`, so every post page crashes: `column "location" does not exist` |
+| 4 | Sam deploys to **production**. The live database was never changed, so the **live site breaks** |
+| 5 | Someone adds the column in production by hand, but **forgets to copy the old coordinates**. Every post loses its location |
+| 6 | A new teammate sets up the project. Nobody can say which changes the database needs, in what order |
+
+### What went wrong
+| Problem | Why it hurt |
+|---|---|
+| The change was **not recorded** | Nobody could repeat it |
+| Code and database **drifted apart** | The app expected a column that wasn't there |
+| Each copy of the database (laptops, staging, production) was **different** | "It works on my machine" |
+| Existing **data** wasn't moved | Real information was lost |
+| There was **no undo** | A mistake in production was permanent |
+
+### The fix in one sentence
+Write every schema change as a **small, numbered file** that lives in **Git**, and let a **tool** run the files, **in order**, **once each**, on every database.
+
+### The same story, with migrations
+| Day | What happens |
+|---|---|
+| 2 | Sam writes `002_add_location.sql`, commits it, and pushes |
+| 3 | Priya pulls, runs the migration tool, and her database matches |
+| 4 | The deploy runs the migration **before** the new code starts |
+| 5 | The same file moves the old coordinates into the new column |
+| 6 | The new teammate runs all migrations and gets the exact current schema |
+
+> ⚠️ **Warning:** The story isn't only about teams. **Future you** is also a teammate who has forgotten what you did.
+
+> 🏆 **Golden Rule:** **Never change a shared database by hand.** Write a migration, commit it, and run it everywhere.
