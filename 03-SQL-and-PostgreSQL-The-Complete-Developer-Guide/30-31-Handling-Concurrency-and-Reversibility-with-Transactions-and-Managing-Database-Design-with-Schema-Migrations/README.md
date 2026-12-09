@@ -591,3 +591,58 @@ The tool compares that table with the folder, and runs only the **pending** file
 > ⚠️ **Warning:** `CREATE INDEX CONCURRENTLY` can't run inside a transaction. Some tools need a special setting for it.
 
 > 🏆 **Golden Rule:** **One small, numbered, never-edited file per change.** The folder of files **is** the history of your database.
+
+
+
+
+
+## ✅ 187. Issues Solved by Migrations
+
+**What it does:** Lists the problems from the story in topic 185, and shows exactly **which feature of migrations fixes each one**.
+**Why it is used:** It turns "migrations are good practice" into specific, checkable benefits.
+**When to use it:** To justify migrations to a team, or to check what you're missing.
+
+**Analogy:** A **shared logbook** on a ship: every repair is written down, in order, signed, and available to everyone aboard.
+
+### Problem and fix
+| Problem (topic 185) | How migrations solve it |
+|---|---|
+| Changes weren't **recorded** | Every change is a file in **Git**, with an author and a date |
+| Laptop, staging, and production **drifted apart** | Everyone runs the **same files, in the same order** |
+| Code expected a column that wasn't there | Migrations run **with the deploy**, before the new code starts |
+| **Data** was lost in a restructure | A migration can **move data** as part of the change |
+| **No undo** | A down migration (or restoring from a backup) |
+| A new teammate couldn't set up the project | Run all migrations on an empty database to get the **current schema** |
+| Nobody knew what had run **where** | The tool's tracking table says exactly which migrations were applied |
+| Two people changed the same thing | Conflicts show up in **Git review**, not in production |
+
+### More benefits
+| Benefit | Detail |
+|---|---|
+| **Reviewable** | A teammate reads the SQL in a pull request before it runs |
+| **Repeatable** | Rebuild any environment from scratch, like `schema.sql` in topic 136, but with history |
+| **Testable** | Run the migrations against a **copy** of production first |
+| **Safer deploys** | The tool refuses to run a migration twice |
+
+### What migrations do **not** solve
+| Still your job | Why |
+|---|---|
+| **Slow migrations** | An `ALTER TABLE` on a huge table can lock it. Plan the change |
+| **Bad migrations** | A migration can still be wrong. Test it |
+| **Old and new code running together** | During a deploy, the old code may meet the new schema (see below) |
+| **Backups** | A migration isn't a backup (topic 136) |
+
+### A safe pattern for risky changes
+Split one risky change into **steps across deploys** so old and new code both keep working:
+| Deploy | Change |
+|---|---|
+| 1 | Add the new column `location` (nullable) |
+| 2 | Code writes **both** old and new columns, and a migration copies old data across |
+| 3 | Code reads only the new column |
+| 4 | A final migration drops `lat` and `lng` |
+
+> ⚠️ **Warning:** Dropping or renaming a column in the same deploy that stops using it can crash the **old** code still running during the rollout.
+
+> ⚠️ **Warning:** A migration run by hand on production, **outside** the tool, brings back the drift problem. Always go through the tool.
+
+> 🏆 **Golden Rule:** **Migrations make the schema history visible, repeatable, and reviewable.** They don't make a bad change safe, so still test them.
