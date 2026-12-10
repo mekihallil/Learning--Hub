@@ -840,3 +840,94 @@ migration-demo/
 > ⚠️ **Warning:** Point `DATABASE_URL` at the **right** database every time. Check with `SELECT current_database();` before running a migration.
 
 > 🏆 **Golden Rule:** **A migration project is a folder, a tool, and one connection string.** Get the connection right first.
+
+
+
+
+
+## ✍️ 190. Generating and Writing Migrations
+
+**What it does:** Creates a **migration file** with the tool, then fills in its **`up`** (apply) and **`down`** (undo) parts.
+**Why it is used:** The tool names and numbers the file for you, so the order is always right.
+**When to use it:** Every time the schema needs to change.
+
+**Analogy:** A **dated page** in a lab notebook: what you did, and how to reverse it.
+
+### Generate the file
+```bash
+npm run migrate create add-users-table
+```
+**Output (the path and timestamp will differ):**
+```
+Created migration -- C:\Users\you\migration-demo\migrations\1796860800000_add-users-table.js
+```
+| Part of the name | Meaning |
+|---|---|
+| `migrations/` | The default folder, created for you |
+| `1796860800000` | A **timestamp**, which sets the order |
+| `add-users-table` | Your description (spaces and underscores become dashes) |
+
+### What the empty file looks like
+```js
+exports.up = (pgm) => {};
+
+exports.down = (pgm) => {};
+```
+`pgm` is a helper object. Its functions only **collect** SQL, and the tool runs it later, in a transaction.
+
+### Write it with plain SQL
+```js
+exports.up = (pgm) => {
+  pgm.sql(`
+    CREATE TABLE users (
+      id SERIAL PRIMARY KEY,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      username VARCHAR(30) NOT NULL UNIQUE,
+      email VARCHAR(255)
+    );
+  `);
+};
+
+exports.down = (pgm) => {
+  pgm.sql(`DROP TABLE users;`);
+};
+```
+Writing raw SQL means everything you learned in this course (constraints, checks, indexes) goes straight in.
+
+### Or use the helper functions
+```js
+exports.up = (pgm) => {
+  pgm.createTable("users", {
+    id: "id",
+    created_at: { type: "timestamptz", notNull: true, default: pgm.func("now()") },
+    username: { type: "varchar(30)", notNull: true, unique: true },
+    email: { type: "varchar(255)" },
+  });
+};
+```
+With helpers like `createTable`, the tool can often **work out the `down` for you** by reversing the steps. With raw `pgm.sql`, you must write `down` yourself.
+
+### Helpers or raw SQL?
+| | `pgm.sql(...)` | `pgm.createTable(...)` and friends |
+|---|---|---|
+| **You write** | SQL you already know | JavaScript objects |
+| **Can use** | Every PostgreSQL feature (`CHECK`, partial indexes) | The options the helper supports |
+| **Auto `down`** | ❌ Write it yourself | ✅ Often inferred |
+| **Best for** | Reviewing the SQL exactly | Quick, simple changes |
+
+### Other file types
+`npm run migrate create name -- -j sql` (or `--migration-file-language sql`) creates a plain **SQL** file instead of JavaScript. Flags go after `--` so npm passes them to the tool.
+
+### Writing rules
+| Rule | Why |
+|---|---|
+| **One change per file** | Easy to review and undo |
+| **Always write `down`** | An empty `down` means you can't go back |
+| `down` reverses `up` **in the opposite order** | Drop the child before the parent |
+| **Don't edit it after it has run** | Add a new migration instead (topic 186) |
+
+> ⚠️ **Warning:** Check the generated file's **style** before pasting code. Newer versions of the tool may generate ES module syntax (`export const up = ...`) instead of `exports.up`.
+
+> ⚠️ **Warning:** `down` that drops a table **deletes its data**. Back up first (topic 136).
+
+> 🏆 **Golden Rule:** **Generate the file, write `up`, then write `down` straight away.** Both halves belong in the same commit.
