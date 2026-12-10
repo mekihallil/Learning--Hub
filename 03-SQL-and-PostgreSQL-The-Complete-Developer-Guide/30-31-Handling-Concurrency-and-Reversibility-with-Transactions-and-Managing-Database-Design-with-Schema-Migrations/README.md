@@ -1043,3 +1043,133 @@ Fix the file, then run `up` again.
 > ⚠️ **Warning:** `down` in production deletes data. A backup is the real undo (topic 136).
 
 > 🏆 **Golden Rule:** **`up` applies pending migrations, `down` reverses the last one, and the tracking table remembers.** Test both directions.
+
+
+
+
+
+## 2️⃣ 192. Generating and Applying a Second Migration
+
+**What it does:** Adds a **second** migration (a `posts` table linked to `users`) and shows that the tool runs **only the new one**, building on the first.
+**Why it is used:** This is what migrations are for: **small steps, stacked in order**, instead of one giant schema file.
+**When to use it:** Every time the schema grows.
+
+**Analogy:** Adding **page two** to the notebook. Page one stays exactly as written.
+
+### Generate it
+```bash
+npm run migrate create add-posts-table
+```
+**Output (shape):**
+```
+Created migration -- C:\Users\you\migration-demo\migrations\1796860900000_add-posts-table.js
+```
+Its timestamp is **later** than the first, so it sorts after it.
+
+### Write it
+```js
+exports.up = (pgm) => {
+  pgm.sql(`
+    CREATE TABLE posts (
+      id SERIAL PRIMARY KEY,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      url VARCHAR(200) NOT NULL,
+      caption VARCHAR(240),
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX posts_user_id_idx ON posts (user_id);
+  `);
+};
+
+exports.down = (pgm) => {
+  pgm.sql(`DROP TABLE posts;`);
+};
+```
+It uses what you've learned: a foreign key, `ON DELETE CASCADE`, and an index on the foreign key (topic 152). It depends on `users`, which the **first** migration created.
+
+### Apply it: only the new one runs
+```bash
+npm run migrate up
+```
+**Output (shape):**
+```
+> Migrating files:
+> - 1796860900000_add-posts-table
+### MIGRATION 1796860900000_add-posts-table (UP) ###
+CREATE TABLE posts ( ... );
+...
+Migrations complete!
+```
+The first migration isn't listed, because it was already applied.
+```sql
+SELECT name FROM pgmigrations ORDER BY id;
+```
+**Output:**
+```
+             name
+-------------------------------
+ 1796860800000_add-users-table
+ 1796860900000_add-posts-table
+(2 rows)
+```
+
+### Use the new tables
+```sql
+INSERT INTO users (username) VALUES ('monahan93');
+INSERT INTO posts (url, user_id) VALUES ('http://one.jpg', 1);
+
+SELECT p.url, u.username FROM posts AS p JOIN users AS u ON u.id = p.user_id;
+```
+**Output:**
+```
+INSERT 0 1
+INSERT 0 1
+      url       | username
+----------------+-----------
+ http://one.jpg | monahan93
+(1 row)
+```
+
+### Reverting goes **backwards**, one at a time
+```bash
+npm run migrate down
+```
+This removes **only `posts`** (the last migration). The next `down` would remove `users`. Reapply with `npm run migrate up`.
+
+### A change to an existing table: a third migration
+To add a column, create a **new** file instead of editing the old one:
+```js
+exports.up = (pgm) => {
+  pgm.sql(`ALTER TABLE users ADD COLUMN bio VARCHAR(400);`);
+};
+
+exports.down = (pgm) => {
+  pgm.sql(`ALTER TABLE users DROP COLUMN bio;`);
+};
+```
+
+### Order matters
+| Situation | Result |
+|---|---|
+| Migration 2 refers to a table from migration 1 | ✅ Works, because 1 runs first |
+| Two teammates create migrations at the same time | Both files have different timestamps, and the tool runs them in timestamp order. Review them together |
+| A **new** migration has an **earlier** timestamp than one already run | The tool may refuse, because of its order check |
+
+### Commit the files
+```bash
+git add migrations package.json
+git commit -m "feat(db): add users and posts migrations"
+```
+
+### Clean up when you're done
+```sql
+DROP DATABASE migration_demo;
+```
+Run it from a **different** database (such as `postgres`), because you can't drop the one you're connected to (topic 136).
+
+> ⚠️ **Warning:** **Never edit `1796860800000_add-users-table.js` after it has run.** Other databases would keep the old version. Write a new migration.
+
+> ⚠️ **Warning:** `DROP TABLE posts` in `down` deletes every post. Use it only on practice or development data.
+
+> 🏆 **Golden Rule:** **Each change is a new, small migration.** The tool runs the pending ones, in order, once each.
