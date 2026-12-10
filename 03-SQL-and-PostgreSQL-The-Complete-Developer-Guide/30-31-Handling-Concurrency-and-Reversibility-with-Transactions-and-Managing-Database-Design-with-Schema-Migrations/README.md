@@ -931,3 +931,115 @@ With helpers like `createTable`, the tool can often **work out the `down` for yo
 > ⚠️ **Warning:** `down` that drops a table **deletes its data**. Back up first (topic 136).
 
 > 🏆 **Golden Rule:** **Generate the file, write `up`, then write `down` straight away.** Both halves belong in the same commit.
+
+
+
+
+
+
+## ▶️ 191. Applying and Reverting Migrations
+
+**What it does:** Runs migrations with **`up`**, undoes them with **`down`**, and shows how the tool **tracks** what has run.
+**Why it is used:** This is the daily workflow, and the safety net when a change was wrong.
+**When to use it:** After writing a migration, and before every deploy.
+
+**Analogy:** A **play and rewind** button on the schema.
+
+### The commands
+| Command | Does |
+|---|---|
+| `npm run migrate up` | Runs **all** pending migrations |
+| `npm run migrate up 1` | Runs the **next one** only |
+| `npm run migrate down` | Undoes the **last** migration |
+| `npm run migrate down 2` | Undoes the last **two** |
+| `npm run migrate redo` | `down` once, then `up` once |
+
+### Apply
+```bash
+npm run migrate up
+```
+**Output (the shape; names and timestamps will differ):**
+```
+> Migrating files:
+> - 1796860800000_add-users-table
+### MIGRATION 1796860800000_add-users-table (UP) ###
+CREATE TABLE users ( ... );
+INSERT INTO "public"."pgmigrations" (name, run_on) VALUES ('1796860800000_add-users-table', NOW());
+
+Migrations complete!
+```
+Notice the last `INSERT`: the tool **records** the migration in its own table.
+
+### Check the database
+```sql
+\dt
+```
+**Output:**
+```
+             List of relations
+ Schema |     Name     | Type  |  Owner
+--------+--------------+-------+----------
+ public | pgmigrations | table | postgres
+ public | users        | table | postgres
+(2 rows)
+```
+```sql
+SELECT id, name, run_on FROM pgmigrations ORDER BY id;
+```
+**Output:**
+```
+ id |             name              |            run_on
+----+-------------------------------+-------------------------------
+  1 | 1796860800000_add-users-table | 2026-12-10 10:30:00.123456
+(1 row)
+```
+`pgmigrations` is the tool's default tracking table (the name can be changed in its settings).
+
+### Run `up` again
+```bash
+npm run migrate up
+```
+**Output (the shape):**
+```
+No migrations to run!
+Migrations complete!
+```
+It **does nothing**, because the file is already recorded as applied. That makes the command safe to run again and again.
+
+### Revert
+```bash
+npm run migrate down
+```
+**Output (the shape):**
+```
+### MIGRATION 1796860800000_add-users-table (DOWN) ###
+DROP TABLE users;
+DELETE FROM "public"."pgmigrations" WHERE name = '1796860800000_add-users-table';
+
+Migrations complete!
+```
+The table is gone, and the tracking row is removed. Run `up` once more to bring it back, so later topics have it:
+```bash
+npm run migrate up
+```
+
+### What happens when a migration fails
+Each migration runs **inside a transaction** (topics 180 to 184). A failing statement **rolls everything back**, and nothing is recorded:
+```
+Error: relation "users" already exists
+```
+Fix the file, then run `up` again.
+
+### Safe habits
+| Habit | Why |
+|---|---|
+| Run `up` on a **development** database first | Find mistakes cheaply |
+| `down` then `up` (or `redo`) to test your `down` | An untested `down` is a guess |
+| Use `up 1` to go **one step at a time** while learning | Easier to inspect |
+| In production, run `up` only, and never `down` casually | `down` can delete real data |
+
+> ⚠️ **Warning:** A migration can be **locked** if a previous run was killed halfway. The tool uses an advisory lock to stop two runs at once, so check its docs for the unlock command if you hit this.
+
+> ⚠️ **Warning:** `down` in production deletes data. A backup is the real undo (topic 136).
+
+> 🏆 **Golden Rule:** **`up` applies pending migrations, `down` reverses the last one, and the tracking table remembers.** Test both directions.
