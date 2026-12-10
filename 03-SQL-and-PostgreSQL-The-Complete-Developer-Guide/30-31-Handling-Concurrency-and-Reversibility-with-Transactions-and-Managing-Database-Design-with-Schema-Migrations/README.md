@@ -740,3 +740,103 @@ It reads the database address from the `DATABASE_URL` environment variable.
 > ⚠️ **Warning:** Commands, folder names, and defaults change between versions (Prisma 7 changed its configuration, for example). Check each tool's docs.
 
 > 🏆 **Golden Rule:** **Pick one migration tool, keep every schema change in its files, and run them the same way everywhere.** For your stack that means Prisma Migrate, plus hand-edited SQL for what the schema file can't express.
+
+
+
+
+## 🏗️ 189. Project Creation
+
+**What it does:** Sets up a small Node.js project with **node-pg-migrate** (topic 188), and a **new empty database** to run migrations against.
+**Why it is used:** You need a place where migration files live, and a database that matches them from the very first step.
+**When to use it:** At the start of any project that manages its schema with migrations.
+
+**Analogy:** Setting up a **new notebook** before taking notes. Page one is blank, and every change goes in as a dated entry.
+
+### Step 1: a new database
+```sql
+CREATE DATABASE migration_demo;
+```
+**Output:**
+```
+CREATE DATABASE
+```
+
+### Step 2: a new project
+```bash
+mkdir migration-demo
+cd migration-demo
+npm init -y
+npm install node-pg-migrate pg
+```
+**Output (shape):**
+```
+Wrote to ...\migration-demo\package.json
+added 20 packages
+```
+`pg` is the PostgreSQL driver that node-pg-migrate uses.
+
+### Step 3: a `migrate` script
+Edit `package.json` and add one line to `scripts`:
+```json
+{
+  "scripts": {
+    "migrate": "node-pg-migrate"
+  }
+}
+```
+Now `npm run migrate <command>` runs the tool.
+
+### Step 4: tell it which database
+It reads the **`DATABASE_URL`** environment variable:
+```
+postgres://USER:PASSWORD@HOST:PORT/DATABASE
+```
+| System | Set it for the current terminal |
+|---|---|
+| macOS, Linux (bash, zsh) | `export DATABASE_URL=postgres://postgres:YOURPASSWORD@localhost:5432/migration_demo` |
+| Windows PowerShell | `$env:DATABASE_URL="postgres://postgres:YOURPASSWORD@localhost:5432/migration_demo"` |
+| Windows Command Prompt | `set DATABASE_URL=postgres://postgres:YOURPASSWORD@localhost:5432/migration_demo` |
+
+### Better: a `.env` file
+If the `dotenv` package is installed, node-pg-migrate loads a `.env` file automatically:
+```bash
+npm install dotenv
+```
+Create `.env`:
+```
+DATABASE_URL=postgres://postgres:YOURPASSWORD@localhost:5432/migration_demo
+```
+**Then keep it out of Git** by creating `.gitignore` with:
+```
+node_modules
+.env
+```
+
+### Step 5: check the connection
+```bash
+psql "postgres://postgres:YOURPASSWORD@localhost:5432/migration_demo" -c "SELECT current_database();"
+```
+**Output:**
+```
+ current_database
+------------------
+ migration_demo
+(1 row)
+```
+If a password has special characters (`@`, `/`, `#`), URL-encode them (`@` becomes `%40`).
+
+### The project now looks like
+```
+migration-demo/
+├── node_modules/
+├── .env
+├── .gitignore
+├── package.json
+└── (migrations/ appears in topic 190)
+```
+
+> ⚠️ **Warning:** **Never commit `.env`.** It holds your database password.
+
+> ⚠️ **Warning:** Point `DATABASE_URL` at the **right** database every time. Check with `SELECT current_database();` before running a migration.
+
+> 🏆 **Golden Rule:** **A migration project is a folder, a tool, and one connection string.** Get the connection right first.
