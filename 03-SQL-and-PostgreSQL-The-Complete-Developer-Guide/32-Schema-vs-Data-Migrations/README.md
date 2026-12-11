@@ -213,3 +213,111 @@ The `down` here **restores the data** from `location`, which is why you keep the
 > ⚠️ **Warning:** On a small hobby project, the full five steps may be overkill. Scale the process to the stakes.
 
 > 🏆 **Golden Rule:** **Expand, backfill, switch, contract.** Add the new structure first, move the data safely, and delete the old structure last.
+
+
+
+
+
+
+
+## 🗂️ 196. Creating a Posts Table
+
+**What it does:** Builds the **starting point** for the data-migration story: a `posts` table that stores location as two columns, `lat` and `lng`, filled with sample rows.
+**Why it is used:** You need real rows in the old shape before you can migrate them.
+**When to use it:** Before practicing the five steps from topic 195.
+
+**Analogy:** The **old shelves, fully stocked**, before anyone starts moving books.
+
+### A note on topic 192
+Topic 192 already made a `posts` table. The course builds it with `lat` and `lng` in one step, but in a real project you **never edit a migration that has run**, so we add the coordinates in a **new** migration (topic 186).
+
+### Generate the migration
+```bash
+npm run migrate create add-post-coordinates
+```
+**Output (shape):**
+```
+Created migration -- ...\migrations\1796861000000_add-post-coordinates.js
+```
+
+### Write it
+```js
+exports.up = (pgm) => {
+  pgm.sql(`
+    ALTER TABLE posts
+      ADD COLUMN lat DOUBLE PRECISION,
+      ADD COLUMN lng DOUBLE PRECISION,
+      ADD CONSTRAINT posts_lat_range CHECK (lat BETWEEN -90 AND 90),
+      ADD CONSTRAINT posts_lng_range CHECK (lng BETWEEN -180 AND 180),
+      ADD CONSTRAINT posts_location_both_or_neither CHECK ((lat IS NULL) = (lng IS NULL));
+  `);
+};
+
+exports.down = (pgm) => {
+  pgm.sql(`ALTER TABLE posts DROP COLUMN lat, DROP COLUMN lng;`);
+};
+```
+The `down` removes the checks too, because they depend on the columns. The checks are the same ones from topic 130.
+
+### Apply it
+```bash
+npm run migrate up
+```
+**Output (shape):**
+```
+### MIGRATION 1796861000000_add-post-coordinates (UP) ###
+ALTER TABLE posts ...
+Migrations complete!
+```
+
+### Load the sample rows
+Seed data is **not** part of a migration. Insert it by hand in `psql`, connected to `migration_demo`:
+```sql
+TRUNCATE posts RESTART IDENTITY;
+
+INSERT INTO users (username) VALUES ('monahan93') ON CONFLICT (username) DO NOTHING;
+
+INSERT INTO posts (url, caption, lat, lng, user_id)
+SELECT 'http://' || n || '.jpg', 'Post ' || n, lat, lng,
+       (SELECT id FROM users WHERE username = 'monahan93')
+FROM (VALUES (1, 35.68, 139.69), (2, 48.86, 2.35), (3, NULL::numeric, NULL::numeric)) AS t(n, lat, lng);
+
+SELECT id, caption, lat, lng FROM posts ORDER BY id;
+```
+**Output:**
+```
+TRUNCATE TABLE
+INSERT 0 1
+INSERT 0 3
+ id | caption |  lat  |  lng
+----+---------+-------+--------
+  1 | Post 1  | 35.68 | 139.69
+  2 | Post 2  | 48.86 |   2.35
+  3 | Post 3  |       |
+(3 rows)
+```
+(The first `INSERT` shows `INSERT 0 0` if the user already existed.)
+
+### Prove the checks work
+```sql
+INSERT INTO posts (url, lat, lng, user_id) VALUES ('http://bad.jpg', 95, 0, 1);
+```
+**Output:**
+```
+ERROR:  new row for relation "posts" violates check constraint "posts_lat_range"
+```
+
+### Ready for the next step
+You now have the old shape, `lat` and `lng`, with three rows (one with no location). Next you'd run **step 1** of topic 195: add the `location` column in a schema migration.
+
+### Clean up when you're done with the project
+```sql
+DROP DATABASE migration_demo;
+```
+Run it from a different database, such as `postgres` (topic 136).
+
+> ⚠️ **Warning:** `TRUNCATE posts` removes every row in the practice table. Don't run it on data you care about.
+
+> ⚠️ **Warning:** Keep seed rows out of migration files. A migration runs on **every** database, including production.
+
+> 🏆 **Golden Rule:** **A migration changes structure, and seed data goes in separately.** Add columns in a new migration, and never edit one that has already run.
