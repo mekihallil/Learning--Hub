@@ -120,3 +120,96 @@ A count of zero is the goal. Anything else means rows were skipped.
 > ⚠️ **Warning:** Test the migration on a **copy of production data**, not on seed data (topic 187).
 
 > 🏆 **Golden Rule:** **Assume rows keep arriving while you migrate.** Design the change so both old and new code keep working.
+
+
+
+
+
+
+## ✅ 195. Properly Running Data and Schema Migrations
+
+**What it does:** The safe pattern for changing a live database: **expand, backfill, switch, contract**, spread over several deploys.
+**Why it is used:** At every step, old code and new code both work, and nothing is deleted until it's verified.
+**When to use it:** Any change that moves or reshapes existing data on a running app.
+
+**Analogy:** **Building a new bridge beside the old one.** Traffic moves over only after the new bridge is tested, and the old one is removed last.
+
+### The five steps (moving `lat` and `lng` into `location`)
+| Step | Type | What happens | Old code works? | New code works? |
+|---|---|---|---|---|
+| 1. **Expand** | Schema | Add `location` (nullable) | ✅ | ✅ |
+| 2. **Dual write** | Deploy | The app writes **both** the old and new columns | ✅ | ✅ |
+| 3. **Backfill** | **Data** | Copy old rows into `location`, in batches | ✅ | ✅ |
+| 4. **Switch** | Deploy | The app reads **only** `location` | n/a | ✅ |
+| 5. **Contract** | Schema | Drop `lat` and `lng` (later, after verifying) | n/a | ✅ |
+
+The race from topic 194 disappears, because **new rows already fill `location`** (step 2) before the backfill touches the old ones (step 3).
+
+### Step 1: a schema migration
+```js
+exports.up = (pgm) => {
+  pgm.sql(`ALTER TABLE posts ADD COLUMN location POINT;`);
+};
+exports.down = (pgm) => {
+  pgm.sql(`ALTER TABLE posts DROP COLUMN location;`);
+};
+```
+
+### Step 3: a separate data migration, in batches
+```sql
+UPDATE posts
+SET location = POINT(lng, lat)
+WHERE id IN (
+  SELECT id FROM posts
+  WHERE lat IS NOT NULL AND location IS NULL
+  ORDER BY id
+  LIMIT 1000
+);
+```
+Repeat it until it reports `UPDATE 0`. Each run takes small, short locks, and `WHERE ... location IS NULL` means you can **stop and resume** safely. In production, a script or a scheduled job usually runs the loop.
+
+### Verify before step 5
+```sql
+SELECT
+  COUNT(*) FILTER (WHERE lat IS NOT NULL AND location IS NULL) AS unmigrated,
+  COUNT(*) FILTER (WHERE location IS NOT NULL AND (location[0] <> lng OR location[1] <> lat)) AS mismatched
+FROM posts;
+```
+**Expected output:**
+```
+ unmigrated | mismatched
+------------+------------
+          0 |          0
+(1 row)
+```
+Both must be **zero**.
+
+### Step 5: the final schema migration
+```js
+exports.up = (pgm) => {
+  pgm.sql(`ALTER TABLE posts DROP COLUMN lat, DROP COLUMN lng;`);
+};
+exports.down = (pgm) => {
+  pgm.sql(`
+    ALTER TABLE posts ADD COLUMN lat DOUBLE PRECISION, ADD COLUMN lng DOUBLE PRECISION;
+    UPDATE posts SET lng = location[0], lat = location[1] WHERE location IS NOT NULL;
+  `);
+};
+```
+The `down` here **restores the data** from `location`, which is why you keep the new column until you're sure.
+
+### Rules of thumb
+| Rule | Why |
+|---|---|
+| **Separate files** for schema and data work | Different speed and different risk |
+| **Add first, remove last** | Nothing is lost if you stop midway |
+| **Batch** big updates | Short locks and easy to resume |
+| **Verify with counts** before dropping | Proof, not hope |
+| **Back up** before the contract step (topic 136) | The last real undo |
+| Small tables can skip the batching | A 1,000-row table updates in milliseconds |
+
+> ⚠️ **Warning:** Skipping the dual-write step brings back the missed-row race. If you can stop the app briefly, a maintenance window is a simpler alternative.
+
+> ⚠️ **Warning:** On a small hobby project, the full five steps may be overkill. Scale the process to the stakes.
+
+> 🏆 **Golden Rule:** **Expand, backfill, switch, contract.** Add the new structure first, move the data safely, and delete the old structure last.
