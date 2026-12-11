@@ -50,3 +50,73 @@ Without the `UPDATE`, the new column would exist but every row would be empty.
 > ⚠️ **Warning:** A schema-only migration can **lose information** (the failure from the story in topic 185). Ask "does existing data need to move?" every time.
 
 > 🏆 **Golden Rule:** **Schema migrations build the new shelves, and data migrations move the books.** Plan both, and keep them separate.
+
+
+
+
+
+## ⚠️ 194. Dangers Around Data Migrations
+
+**What it does:** Lists what goes wrong when you migrate data on a **live** system, with the **missed-row race** as the main example.
+**Why it is used:** Data migrations fail quietly. The command succeeds, and some rows are simply wrong.
+**When to use it:** Before running any data migration in production.
+
+**Analogy:** Moving house while **the mail is still arriving**. Letters that come in after you've emptied the old mailbox end up lost.
+
+### Danger 1: rows written during the migration
+Your app keeps running while the migration copies data. Old code still writes the **old** columns:
+```sql
+CREATE TEMP TABLE race (id SERIAL, lat DOUBLE PRECISION, lng DOUBLE PRECISION, location POINT);
+INSERT INTO race (lat, lng) VALUES (35.68, 139.69), (48.86, 2.35);
+
+UPDATE race SET location = POINT(lng, lat);                  -- the data migration runs
+INSERT INTO race (lat, lng) VALUES (40.71, -74.01);          -- old code saves a new row
+
+SELECT id, lat, lng, location FROM race ORDER BY id;
+```
+**Output:**
+```
+ id |  lat  |  lng   |    location
+----+-------+--------+----------------
+  1 | 35.68 | 139.69 | (139.69,35.68)
+  2 | 48.86 |   2.35 | (2.35,48.86)
+  3 | 40.71 | -74.01 |
+(3 rows)
+```
+Row 3 has no `location`. The migration "worked," yet one row was missed.
+
+### All the dangers
+| Danger | What happens |
+|---|---|
+| **Missed rows** (above) | New rows arrive after the copy, with the old shape |
+| **Old code, new schema** | The deploy isn't instant, so old servers hit the new structure |
+| **Long locks** | One huge `UPDATE` locks rows for minutes, and other queries wait |
+| **One giant transaction** | A failure at 99% rolls everything back, and it bloats the table (topic 143) |
+| **Irreversible loss** | Dropping the old column deletes the only copy |
+| **Wrong conversion** | `POINT(lat, lng)` instead of `POINT(lng, lat)` silently corrupts every row |
+| **Mixed with schema changes** | A schema lock plus a slow data update stalls the whole app |
+
+### Danger: one huge update
+```sql
+UPDATE posts SET location = POINT(lng, lat);   -- every row, in one transaction
+```
+On millions of rows this holds locks for a long time. Work in **batches** instead (topic 195).
+
+### Check your work, always
+```sql
+SELECT COUNT(*) AS missed FROM race WHERE lat IS NOT NULL AND location IS NULL;
+```
+**Output:**
+```
+ missed
+--------
+      1
+(1 row)
+```
+A count of zero is the goal. Anything else means rows were skipped.
+
+> ⚠️ **Warning:** **Never drop the old column in the same step as the copy.** Keep it until you've verified the new data.
+
+> ⚠️ **Warning:** Test the migration on a **copy of production data**, not on seed data (topic 187).
+
+> 🏆 **Golden Rule:** **Assume rows keep arriving while you migrate.** Design the change so both old and new code keep working.
