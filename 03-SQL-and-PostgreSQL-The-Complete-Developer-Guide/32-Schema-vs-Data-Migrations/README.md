@@ -601,3 +601,129 @@ During a real deploy, **old and new servers run side by side** for a while. Rows
 > ⚠️ **Warning:** `POINT(lng, lat)` is easy to flip. Test with a known place, as above (Los Angeles has a negative longitude).
 
 > 🏆 **Golden Rule:** **Dual-write before you backfill.** New rows fill both columns, so the backfill only chases old ones.
+
+
+
+
+
+
+## 🔐 200. Transaction Locks
+
+**What it does:** Explains how transactions **lock** rows and tables, who has to **wait**, and how that affects your migration and your running app.
+**Why it is used:** A migration holds locks until it commits. If it holds them for too long, **the app stalls**.
+**When to use it:** Before running any migration or bulk update on a live table.
+
+**Analogy:** A **"being edited" sign** on a file. Others can still read it, but anyone who wants to edit it must wait until the sign comes down.
+
+### The key rules
+| Action | Can it wait? |
+|---|---|
+| `SELECT` | ❌ **Never waits** for writers (it reads the older version, topic 143) |
+| `INSERT` of new rows | ❌ Doesn't wait on other transactions' updates |
+| `UPDATE` or `DELETE` of a row **another open transaction already changed** | ✅ **Waits** until that transaction ends |
+| `ALTER TABLE`, `DROP`, `TRUNCATE` | ✅ Needs an **exclusive** table lock, and **blocks everything** |
+
+Locks last until the transaction ends (`COMMIT` or `ROLLBACK`), not until the statement ends (topics 180 to 184).
+
+### See it with two `psql` windows
+Both connect to `migration_demo`. Row 1 is untouched, so we don't change data permanently.
+
+**Window 1:** start a backfill-style update and **don't finish**:
+```sql
+BEGIN;
+UPDATE posts SET loc = POINT(lng, lat) WHERE id = 1;
+```
+**Window 2:** reading works fine:
+```sql
+SELECT id, loc FROM posts WHERE id = 1;
+```
+**Output:**
+```
+ id | loc
+----+-----
+  1 |
+(1 row)
+```
+It sees the **old** value, with no waiting. Now try to change the **same row**:
+```sql
+UPDATE posts SET caption = caption WHERE id = 1;
+```
+**Nothing comes back.** The command is **waiting**. (`caption = caption` changes nothing, but it still needs the row lock.)
+
+**Window 1:** find out who is waiting:
+```sql
+SELECT pid, state, wait_event_type, wait_event,
+       pg_blocking_pids(pid) AS blocked_by,
+       LEFT(query, 38) AS query
+FROM pg_stat_activity
+WHERE datname = 'migration_demo' AND pid <> pg_backend_pid();
+```
+**Output (the pids differ):**
+```
+  pid  | state  | wait_event_type |  wait_event   | blocked_by |                 query
+-------+--------+-----------------+---------------+------------+----------------------------------------
+ 51002 | active | Lock            | transactionid | {50877}    | UPDATE posts SET caption = caption WHE
+(1 row)
+```
+Window 2 is blocked by Window 1's transaction. **Window 1:** release it:
+```sql
+ROLLBACK;
+```
+**Window 2** finishes immediately:
+```
+UPDATE 1
+```
+The row was unchanged, because `ROLLBACK` threw away the `loc` update.
+
+### Don't wait forever
+```sql
+SET lock_timeout = '2s';
+UPDATE posts SET caption = caption WHERE id = 1;
+```
+**Output (while another window holds the lock):**
+```
+ERROR:  canceling statement due to lock timeout
+```
+| Setting | Stops |
+|---|---|
+| `lock_timeout` | Waiting too long to **get** a lock |
+| `statement_timeout` | A statement that **runs** too long |
+| `idle_in_transaction_session_timeout` | A transaction left open and idle (topic 183) |
+
+### What this means for the migration
+| Situation | Effect |
+|---|---|
+| One giant `UPDATE` that fills `loc` for every row | Locks **every** row until it commits. Any app update to those rows waits |
+| New rows inserted by the app | **Not blocked**, because they're different rows |
+| `node-pg-migrate` runs each migration **in one transaction** | The locks last until the whole migration ends |
+| **Batches** (topic 195) | Each batch commits quickly, and locks are short |
+
+To commit between batches, a migration can opt out of the wrapping transaction with `pgm.noTransaction()` and run its own loop. Use it carefully, because a failure midway no longer rolls everything back.
+
+### A table lock can freeze the whole app
+`ALTER TABLE` needs an **exclusive** lock. If a long transaction is already using the table, the `ALTER` **waits in line**, and every later query queues **behind it**. A 3-second `lock_timeout` (topic 198) stops this from becoming an outage.
+
+### Deadlocks
+Two transactions each waiting for a row the other holds will wait forever. Postgres notices after about a second and **cancels one**:
+```
+ERROR:  deadlock detected
+```
+**Prevent them** by touching rows in the **same order** everywhere, and by keeping transactions short.
+
+### Reserve rows deliberately
+`SELECT ... FOR UPDATE` locks the rows you read, so nobody else can change them before you do:
+```sql
+BEGIN;
+SELECT * FROM posts WHERE id = 1 FOR UPDATE;
+-- ...decide something, then UPDATE...
+COMMIT;
+```
+Your bank-transfer transactions (topic 182) are a natural place for it.
+
+> ⚠️ **Warning:** **A transaction that stays open holds its locks.** Keep them short, and never wait for a person or an API inside one.
+
+> ⚠️ **Warning:** Run risky changes with `lock_timeout` set, so a stuck lock fails fast instead of stalling the app.
+
+> ⚠️ **Warning:** Locks don't make a **wrong** change safe. They only decide who waits.
+
+> 🏆 **Golden Rule:** **Readers don't wait for writers, but writers wait for each other, and `ALTER TABLE` waits for everyone.** Small, quick transactions keep your app moving.
