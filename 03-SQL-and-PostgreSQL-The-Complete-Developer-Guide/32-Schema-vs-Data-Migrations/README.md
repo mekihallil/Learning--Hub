@@ -427,3 +427,89 @@ curl http://localhost:3005/posts
 > ⚠️ **Warning:** This server is for learning. It has no login, so don't expose it to the internet.
 
 > 🏆 **Golden Rule:** **A migration test needs traffic.** Keep a server running that writes to the table you're changing.
+
+
+
+
+
+
+## ➕ 198. Adding the Loc Column
+
+**What it does:** The **first step** of the safe pattern from topic 195 (**expand**): add a new nullable `loc` column next to `lat` and `lng`, **without** touching the existing code.
+**Why it is used:** Adding a column is a small, fast, reversible change that old code **doesn't notice**.
+**When to use it:** The first step of any column move.
+
+**Analogy:** Building a **new shelf beside the old one**, before any book moves.
+
+### Generate and write the migration
+```bash
+npm run migrate create add-loc-column
+```
+```js
+exports.up = (pgm) => {
+  pgm.sql(`
+    SET LOCAL lock_timeout = '3s';
+    ALTER TABLE posts ADD COLUMN loc POINT;
+  `);
+};
+
+exports.down = (pgm) => {
+  pgm.sql(`ALTER TABLE posts DROP COLUMN loc;`);
+};
+```
+| Piece | Why |
+|---|---|
+| `POINT` | Stores `(x, y)`. We use `(lng, lat)` |
+| **Nullable, no default** | Only the catalog changes, so no table rewrite and it's instant |
+| `SET LOCAL lock_timeout` | If a long transaction blocks the `ALTER`, give up after 3 seconds instead of making everyone wait (topic 200) |
+| `down` | Drops only `loc`, so `lat` and `lng` keep all the data |
+
+### Apply it
+```bash
+npm run migrate up
+```
+**Output (shape):**
+```
+### MIGRATION 1796861100000_add-loc-column (UP) ###
+...
+Migrations complete!
+```
+```sql
+\d posts
+```
+**Output (the new line):**
+```
+ loc        | point                    |           |          |
+```
+
+### The server is still running, and still works
+It knows nothing about `loc`, so this **old-style request** succeeds:
+```bash
+curl -X POST http://localhost:3005/posts -H "Content-Type: application/json" \
+  -d '{"url":"http://5.jpg","caption":"Post 5","lat":51.50,"lng":-0.12,"userId":1}'
+```
+**Output:**
+```
+{"id":6}
+```
+```sql
+SELECT id, lat, lng, loc FROM posts ORDER BY id;
+```
+**Output:**
+```
+ id |  lat  |  lng   | loc
+----+-------+--------+-----
+  1 | 35.68 | 139.69 |
+  2 | 48.86 |   2.35 |
+  3 |       |        |
+  5 | 40.71 | -74.01 |
+  6 | 51.50 |  -0.12 |
+(5 rows)
+```
+`loc` is empty everywhere. That's expected, because no code writes it yet (topic 199), and no old rows have been copied (topic 201).
+
+> ⚠️ **Warning:** `ALTER TABLE` needs a brief **exclusive lock**. On a busy table it can queue behind a long transaction, so keep the `lock_timeout`.
+
+> ⚠️ **Warning:** Don't add `NOT NULL` yet. The old rows are empty, and the add would fail (topic 98).
+
+> 🏆 **Golden Rule:** **Expand first.** Add the new column as nullable, and change nothing else.
