@@ -513,3 +513,91 @@ SELECT id, lat, lng, loc FROM posts ORDER BY id;
 > ⚠️ **Warning:** Don't add `NOT NULL` yet. The old rows are empty, and the add would fail (topic 98).
 
 > 🏆 **Golden Rule:** **Expand first.** Add the new column as nullable, and change nothing else.
+
+
+
+
+
+
+## ✍️ 199. Writing Values to Both Columns
+
+**What it does:** The **dual-write** step: change the server so every new post fills **both** the old columns (`lat`, `lng`) **and** the new one (`loc`).
+**Why it is used:** It closes the race from topic 194. After this deploy, **no new row** is born without `loc`, so the backfill only has old rows to fix.
+**When to use it:** Right after adding the new column, and before backfilling.
+
+**Analogy:** Putting **every new book on both shelves** while you slowly move the old ones across.
+
+### Change the insert in `server.js`
+```js
+app.post("/posts", async (req, res) => {
+  const { url, caption, lat, lng, userId } = req.body;
+  const { rows } = await pool.query(
+    `INSERT INTO posts (url, caption, lat, lng, loc, user_id)
+     VALUES ($1, $2, $3::float8, $4::float8, POINT($4::float8, $3::float8), $5)
+     RETURNING id`,
+    [url, caption, lat, lng, userId]
+  );
+  res.status(201).json(rows[0]);
+});
+```
+| Piece | Why |
+|---|---|
+| `POINT($4, $3)` | **Longitude first, then latitude** (x, y) |
+| `::float8` casts | Tell Postgres the parameter types, so the reuse is unambiguous |
+| A missing location | `POINT(NULL, NULL)` is `NULL`, so posts without coordinates still work |
+
+Restart the server (`Ctrl + C`, then `node server.js`).
+
+### Test it
+```bash
+curl -X POST http://localhost:3005/posts -H "Content-Type: application/json" \
+  -d '{"url":"http://6.jpg","caption":"Post 6","lat":34.05,"lng":-118.24,"userId":1}'
+```
+**Output:**
+```
+{"id":7}
+```
+```sql
+SELECT id, lat, lng, loc FROM posts ORDER BY id;
+```
+**Output:**
+```
+ id |  lat  |  lng   |      loc
+----+-------+--------+----------------
+  1 | 35.68 | 139.69 |
+  2 | 48.86 |   2.35 |
+  3 |       |        |
+  5 | 40.71 | -74.01 |
+  6 | 51.50 |  -0.12 |
+  7 | 34.05 | -118.24 | (-118.24,34.05)
+(6 rows)
+```
+Row 7 has **both**. Rows 1, 2, 5, and 6 still need the backfill (they were written before the dual-write), and row 3 has no location at all.
+
+### Count what's left to backfill
+```sql
+SELECT COUNT(*) AS to_backfill FROM posts WHERE lat IS NOT NULL AND loc IS NULL;
+```
+**Output:**
+```
+ to_backfill
+-------------
+           4
+(1 row)
+```
+This number **only goes down** from now on, because no new row can be added to it.
+
+### Stage by stage
+| Who | Writes `lat`, `lng` | Writes `loc` |
+|---|---|---|
+| Old server code | ✅ | ❌ |
+| **New server code (this step)** | ✅ | ✅ |
+| Backfill (topic 201) | | ✅ for old rows |
+
+During a real deploy, **old and new servers run side by side** for a while. Rows from the old servers still arrive without `loc`, which is why the backfill uses `WHERE loc IS NULL`, and runs **after** the old servers are gone.
+
+> ⚠️ **Warning:** **Don't skip updates.** If your app also edits coordinates, change that `UPDATE` to write both columns too.
+
+> ⚠️ **Warning:** `POINT(lng, lat)` is easy to flip. Test with a known place, as above (Los Angeles has a negative longitude).
+
+> 🏆 **Golden Rule:** **Dual-write before you backfill.** New rows fill both columns, so the backfill only chases old ones.
