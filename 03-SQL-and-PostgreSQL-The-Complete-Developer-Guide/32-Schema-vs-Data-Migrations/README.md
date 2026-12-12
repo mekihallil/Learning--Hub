@@ -321,3 +321,109 @@ Run it from a different database, such as `postgres` (topic 136).
 > ⚠️ **Warning:** Keep seed rows out of migration files. A migration runs on **every** database, including production.
 
 > 🏆 **Golden Rule:** **A migration changes structure, and seed data goes in separately.** Add columns in a new migration, and never edit one that has already run.
+
+
+
+
+
+## 🌐 197. A Small Web Server
+
+**What it does:** A tiny **Express** server that reads and writes `posts` through the `pg` driver. It stands in for your real app, which keeps **writing to the database while you migrate**.
+**Why it is used:** A data migration is only risky if something else is using the table. A running server lets you see the problem (topic 194) and the fix.
+**When to use it:** As the test bench for topics 198 to 200.
+
+**Analogy:** A **shop that stays open** while you rebuild the shelves behind the counter.
+
+### Install
+```bash
+npm install express
+```
+`pg` and `dotenv` are already installed (topic 189).
+
+### `server.js`
+```js
+require("dotenv").config();
+const express = require("express");
+const { Pool } = require("pg");
+
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+const app = express();
+app.use(express.json());
+
+app.get("/posts", async (req, res) => {
+  const { rows } = await pool.query(
+    "SELECT id, url, caption, lat, lng FROM posts ORDER BY id"
+  );
+  res.json(rows);
+});
+
+app.post("/posts", async (req, res) => {
+  const { url, caption, lat, lng, userId } = req.body;
+  const { rows } = await pool.query(
+    `INSERT INTO posts (url, caption, lat, lng, user_id)
+     VALUES ($1, $2, $3, $4, $5)
+     RETURNING id`,
+    [url, caption, lat, lng, userId]
+  );
+  res.status(201).json(rows[0]);
+});
+
+app.listen(3005, () => console.log("Listening on port 3005"));
+```
+| Piece | Job |
+|---|---|
+| `Pool` | Reuses database connections |
+| `$1`, `$2`, ... | **Parameters**, so user input is never pasted into the SQL (stops SQL injection) |
+| `RETURNING id` | Sends back the new row's id (topic 26) |
+
+### Run it
+```bash
+node server.js
+```
+**Output:**
+```
+Listening on port 3005
+```
+Leave this terminal running.
+
+### Test it (in a second terminal)
+**macOS or Linux:**
+```bash
+curl -X POST http://localhost:3005/posts -H "Content-Type: application/json" \
+  -d '{"url":"http://4.jpg","caption":"Post 4","lat":40.71,"lng":-74.01,"userId":1}'
+```
+**Windows PowerShell:**
+```powershell
+Invoke-RestMethod -Method Post -Uri http://localhost:3005/posts -ContentType "application/json" `
+  -Body '{"url":"http://4.jpg","caption":"Post 4","lat":40.71,"lng":-74.01,"userId":1}'
+```
+**Output:**
+```
+{"id":5}
+```
+```bash
+curl http://localhost:3005/posts
+```
+**Output (formatted for readability):**
+```
+[
+  {"id":1,"url":"http://1.jpg","caption":"Post 1","lat":35.68,"lng":139.69},
+  {"id":2,"url":"http://2.jpg","caption":"Post 2","lat":48.86,"lng":2.35},
+  {"id":3,"url":"http://3.jpg","caption":"Post 3","lat":null,"lng":null},
+  {"id":5,"url":"http://4.jpg","caption":"Post 4","lat":40.71,"lng":-74.01}
+]
+```
+(On PowerShell use `curl.exe` or `Invoke-RestMethod`, because plain `curl` is an alias for a different command.)
+
+### Keep in mind
+| Note | Detail |
+|---|---|
+| No validation | A real app validates input first (Zod, topic 62) |
+| Express 5 | Forwards errors from `async` handlers to its error handler. In Express 4, wrap handlers in `try/catch` |
+| Port `3005` | Arbitrary. Pick any free port |
+
+> ⚠️ **Warning:** **Never build SQL by gluing strings.** Always pass values as `$1`, `$2` parameters.
+
+> ⚠️ **Warning:** This server is for learning. It has no login, so don't expose it to the internet.
+
+> 🏆 **Golden Rule:** **A migration test needs traffic.** Keep a server running that writes to the table you're changing.
