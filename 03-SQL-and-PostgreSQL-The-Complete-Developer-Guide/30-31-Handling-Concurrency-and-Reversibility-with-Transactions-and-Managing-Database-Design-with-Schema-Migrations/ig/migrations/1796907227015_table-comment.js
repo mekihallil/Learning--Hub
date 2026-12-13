@@ -12,9 +12,9 @@ export const up = (pgm) => {
     pgm.sql(
         `CREATE TABLE comments (
             id SERIAL PRIMARY KEY,
-            created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-            updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-            conents VARCHAR(240) NOT NULL
+            created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+            contents VARCHAR(240) NOT NULL
         )`
     )
 };
