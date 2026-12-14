@@ -189,3 +189,204 @@ SELECT COUNT(*) FROM users;
 > ⚠️ **Warning:** `redo` deletes any rows in the table. Use it only on practice data.
 
 > 🏆 **Golden Rule:** **Generate, write `up` and `down`, apply, check.** Every table starts as a migration file.
+
+
+
+
+
+## 🛣️ 203. Building the Users Router
+
+**What it does:** Builds an **Express router** with the five CRUD routes for `users`, wired to PostgreSQL through the `pg` pool.
+**Why it is used:** A router groups all the `/users` URLs in one file, so the app stays organized as it grows.
+**When to use it:** One router per resource (`users`, `posts`, `comments`).
+
+**Analogy:** A **department phone directory**. Calls for "users" go to one desk, and the rest of the office doesn't need to know how it works.
+
+> **Note:** for now the SQL sits inside the handlers, so you can see the whole path. The repository refactor moves it out later.
+
+### `src/pool.js`: one shared connection pool
+```js
+const { Pool } = require("pg");
+
+module.exports = new Pool({ connectionString: process.env.DATABASE_URL });
+```
+
+### `src/routes/users.js`
+```js
+const express = require("express");
+const pool = require("../pool");
+
+const router = express.Router();
+
+router.get("/users", async (req, res) => {
+  const { rows } = await pool.query(
+    "SELECT id, username, bio FROM users ORDER BY id"
+  );
+  res.json(rows);
+});
+
+router.get("/users/:id", async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: "Invalid id" });
+
+  const { rows } = await pool.query(
+    "SELECT id, username, bio FROM users WHERE id = $1",
+    [id]
+  );
+  if (rows.length === 0) return res.status(404).json({ error: "User not found" });
+  res.json(rows[0]);
+});
+
+router.post("/users", async (req, res) => {
+  const { username, bio = null } = req.body ?? {};
+  if (!username) return res.status(400).json({ error: "username is required" });
+
+  try {
+    const { rows } = await pool.query(
+      "INSERT INTO users (username, bio) VALUES ($1, $2) RETURNING id, username, bio",
+      [username, bio]
+    );
+    res.status(201).json(rows[0]);
+  } catch (err) {
+    if (err.code === "23505") return res.status(409).json({ error: "Username already taken" });
+    if (err.code === "23514") return res.status(400).json({ error: "Username is too short" });
+    throw err;
+  }
+});
+
+router.put("/users/:id", async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: "Invalid id" });
+  const { username, bio } = req.body ?? {};
+
+  const { rows } = await pool.query(
+    `UPDATE users
+     SET username = COALESCE($1, username),
+         bio = COALESCE($2, bio),
+         updated_at = NOW()
+     WHERE id = $3
+     RETURNING id, username, bio`,
+    [username ?? null, bio ?? null, id]
+  );
+  if (rows.length === 0) return res.status(404).json({ error: "User not found" });
+  res.json(rows[0]);
+});
+
+router.delete("/users/:id", async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: "Invalid id" });
+
+  const { rowCount } = await pool.query("DELETE FROM users WHERE id = $1", [id]);
+  if (rowCount === 0) return res.status(404).json({ error: "User not found" });
+  res.status(204).end();
+});
+
+module.exports = router;
+```
+| Piece | Why |
+|---|---|
+| `$1`, `$2` | **Parameters**, never glue user input into SQL (topic 197) |
+| `RETURNING` | Sends the saved row back (topic 26) |
+| `err.code === "23505"` | The unique-violation code (topic 104), turned into a friendly `409` |
+| `err.code === "23514"` | The check-violation code (the 3-character rule) |
+| `COALESCE($1, username)` | Keeps the old value when the request doesn't send one |
+| `req.body ?? {}` | In Express 5, `req.body` is `undefined` when no body was parsed |
+| `rowCount === 0` | Nothing matched, so reply `404` |
+| `204` | Success with no body |
+
+### `src/app.js`
+```js
+const express = require("express");
+const usersRouter = require("./routes/users");
+
+const app = express();
+app.use(express.json());
+app.use(usersRouter);
+
+app.use((err, req, res, next) => {
+  console.error(err);
+  res.status(500).json({ error: "Something went wrong" });
+});
+
+module.exports = app;
+```
+The last function is an **error handler** (four arguments). In Express 5, errors thrown inside an `async` handler reach it automatically. In Express 4, wrap each handler in `try/catch`.
+
+### `src/index.js`
+```js
+require("dotenv").config();
+const app = require("./app");
+
+app.listen(3005, () => console.log("Listening on port 3005"));
+```
+`dotenv` loads first, so `DATABASE_URL` exists when `pool.js` runs. Keeping `app` separate from `listen` makes the app easy to test later.
+
+### Run it
+```bash
+npm run dev
+```
+**Output:**
+```
+Listening on port 3005
+```
+
+### Try every route
+On Windows PowerShell, use `curl.exe` instead of `curl`. The quoting is easiest in Command Prompt or Git Bash.
+```bash
+curl -X POST http://localhost:3005/users -H "Content-Type: application/json" -d '{"username":"monahan93","bio":"Hello"}'
+curl -X POST http://localhost:3005/users -H "Content-Type: application/json" -d '{"username":"pferrer"}'
+```
+**Output:**
+```
+{"id":1,"username":"monahan93","bio":"Hello"}
+{"id":2,"username":"pferrer","bio":null}
+```
+```bash
+curl http://localhost:3005/users
+curl http://localhost:3005/users/1
+curl -X PUT http://localhost:3005/users/2 -H "Content-Type: application/json" -d '{"bio":"Photographer"}'
+```
+**Output:**
+```
+[{"id":1,"username":"monahan93","bio":"Hello"},{"id":2,"username":"pferrer","bio":null}]
+{"id":1,"username":"monahan93","bio":"Hello"}
+{"id":2,"username":"pferrer","bio":"Photographer"}
+```
+**Errors:**
+```bash
+curl http://localhost:3005/users/99          # {"error":"User not found"}          (404)
+curl http://localhost:3005/users/abc         # {"error":"Invalid id"}              (400)
+curl -X POST http://localhost:3005/users -H "Content-Type: application/json" -d '{"username":"pferrer"}'
+                                             # {"error":"Username already taken"}  (409)
+curl -X DELETE http://localhost:3005/users/2 # (no body)                           (204)
+```
+The duplicate attempt used up id 3 (topic 26), so the next new user gets id 4. Confirm in `psql`:
+```sql
+SELECT id, username, bio FROM users ORDER BY id;
+```
+**Output:**
+```
+ id | username  | bio
+----+-----------+-------
+  1 | monahan93 | Hello
+(1 row)
+```
+
+### Status codes used
+| Code | Meaning | Used for |
+|---|---|---|
+| `200` | OK | Reads and updates |
+| `201` | Created | A successful `POST` |
+| `204` | No content | A successful `DELETE` |
+| `400` | Bad request | Missing or invalid input |
+| `404` | Not found | No such user |
+| `409` | Conflict | Duplicate username |
+| `500` | Server error | Anything unexpected |
+
+> ⚠️ **Warning:** **Validate input before it reaches the database.** This router only does basic checks. A real app uses a schema library like Zod (topic 62).
+
+> ⚠️ **Warning:** Never send `err.message` to the client. Database errors can reveal table and column names (topic 68).
+
+> ⚠️ **Warning:** No login or permission checks exist here, so don't expose this server to the internet.
+
+> 🏆 **Golden Rule:** **One router per resource, parameters for every value, and friendly status codes for every failure.** The database's constraints are your last line of defense.
