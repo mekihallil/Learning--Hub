@@ -85,3 +85,107 @@ Edit `package.json` so `scripts` contains:
 > ⚠️ **Warning:** Always point `DATABASE_URL` at the **right** database. Check with `SELECT current_database();` (topic 189).
 
 > 🏆 **Golden Rule:** **Routes handle HTTP, the repository handles SQL, and migrations handle the schema.** Keep each in its own place.
+
+
+
+
+## ⚡ 202. One Fast Migration
+
+**What it does:** Creates the `users` table with **one migration file**, applies it, and checks it. This is the whole migration workflow from topics 189 to 192, done once, quickly.
+**Why it is used:** The API needs a table before it can store anything, and the table should come from a **migration**, not from typing in `psql`.
+**When to use it:** The first step of any new project.
+
+**Analogy:** Laying the **foundation** before building the house. One step, done properly.
+
+### Generate the file
+```bash
+npm run migrate create add-users-table
+```
+**Output (the path and timestamp will differ):**
+```
+Created migration -- ...\social-api\migrations\1796870000000_add-users-table.js
+```
+
+### Write it
+```js
+exports.up = (pgm) => {
+  pgm.sql(`
+    CREATE TABLE users (
+      id SERIAL PRIMARY KEY,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      username VARCHAR(30) NOT NULL UNIQUE,
+      bio VARCHAR(400),
+      CONSTRAINT users_username_length CHECK (LENGTH(username) >= 3)
+    );
+  `);
+};
+
+exports.down = (pgm) => {
+  pgm.sql(`DROP TABLE users;`);
+};
+```
+If your generated file uses a different style (such as `export const up`), keep that style and paste in only the SQL.
+
+### Apply it
+```bash
+npm run migrate up
+```
+**Output (shape):**
+```
+> Migrating files:
+> - 1796870000000_add-users-table
+### MIGRATION 1796870000000_add-users-table (UP) ###
+CREATE TABLE users ( ... );
+Migrations complete!
+```
+
+### Check the table
+```sql
+\c social_api
+\d users
+```
+**Output:**
+```
+                              Table "public.users"
+   Column   |           Type           | Nullable |              Default
+------------+--------------------------+----------+------------------------------------
+ id         | integer                  | not null | nextval('users_id_seq'::regclass)
+ created_at | timestamp with time zone | not null | now()
+ updated_at | timestamp with time zone | not null | now()
+ username   | character varying(30)    | not null |
+ bio        | character varying(400)   |          |
+Indexes:
+    "users_pkey" PRIMARY KEY, btree (id)
+    "users_username_key" UNIQUE CONSTRAINT, btree (username)
+Check constraints:
+    "users_username_length" CHECK (length(username::text) >= 3)
+```
+
+### Test the undo
+```bash
+npm run migrate redo
+```
+`redo` runs `down` and then `up` again (topic 191), so you've proved **both** halves work. Confirm the table is back:
+```sql
+SELECT COUNT(*) FROM users;
+```
+**Output:**
+```
+ count
+-------
+     0
+(1 row)
+```
+
+### Why "fast"
+| Step | Time |
+|---|---|
+| Generate, write, apply | A minute |
+| Same change by hand in `psql` | Also a minute, but **unrecorded** (topic 185) |
+
+> ⚠️ **Warning:** Don't edit this file after it has run. Add a **new** migration for later changes (topic 192).
+
+> ⚠️ **Warning:** `redo` deletes any rows in the table. Use it only on practice data.
+
+> 🏆 **Golden Rule:** **Generate, write `up` and `down`, apply, check.** Every table starts as a migration file.
