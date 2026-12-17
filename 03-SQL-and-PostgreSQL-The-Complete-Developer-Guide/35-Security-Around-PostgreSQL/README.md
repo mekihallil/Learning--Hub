@@ -293,3 +293,60 @@ Now even a successful injection **can't** `DROP TABLE`, because `app_user` doesn
 > ⚠️ **Warning:** Whitelists must compare against **your own list**. Checking `if (column.startsWith("user"))` is not a whitelist.
 
 > 🏆 **Golden Rule:** **Parameters for values, whitelists for names, least privilege for the account.** Three layers, each one simple.
+
+
+
+
+## 📮 207. Reminder on Post Requests
+
+**What it does:** A quick refresher on how a **`POST` request** carries data to your server, and why `req.body` is sometimes empty.
+**Why it is used:** The next topics read `req.body` to create, update, and delete users, and most early bugs are "the body didn't arrive."
+**When to use it:** Whenever a `POST`, `PUT`, or `PATCH` handler sees missing data.
+
+**Analogy:** A **letter**. The envelope (URL and headers) says where it goes and what language it's in, and the page inside (body) holds the actual information.
+
+### The parts of a request
+| Part | Example | Used for |
+|---|---|---|
+| **Method** | `POST` | What you want to do |
+| **URL** | `/users` | Which resource |
+| **Query string** | `?sort=username` | Optional filters (`req.query`) |
+| **Headers** | `Content-Type: application/json` | Tells the server how to read the body |
+| **Body** | `{"username":"gwen20"}` | The data (`req.body`) |
+
+### Turn on the body parser
+```js
+app.use(express.json());
+```
+This reads bodies **only when** the `Content-Type` is `application/json`. For HTML form posts, add `app.use(express.urlencoded({ extended: true }))`.
+
+### An echo route to experiment with
+Add it to `src/app.js` temporarily:
+```js
+app.post("/echo", (req, res) => {
+  res.json({ body: req.body ?? null });
+});
+```
+**With the right header:**
+```bash
+curl -X POST http://localhost:3005/echo -H "Content-Type: application/json" -d '{"username":"abc"}'
+```
+**Output:**
+```
+{"body":{"username":"abc"}}
+```
+**Without it** (`curl -d` sends `application/x-www-form-urlencoded` by default):
+```bash
+curl -X POST http://localhost:3005/echo -d '{"username":"abc"}'
+```
+**Output:**
+```
+{"body":null}
+```
+In **Express 5**, `req.body` is `undefined` when nothing parsed it, so always write `req.body ?? {}`. (Express 4 gave `{}`.)
+
+**Invalid JSON:**
+```bash
+curl -X POST http://localhost:3005/echo -H "Content-Type: application/json" -d '{"username":'
+```
+**Output:** a `400` error from the body parser, which reaches your error handler
