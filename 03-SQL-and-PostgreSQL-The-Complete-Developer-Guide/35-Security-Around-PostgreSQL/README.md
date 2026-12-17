@@ -102,3 +102,102 @@ That route converted `id` to a number first, so `1 OR 1=1` became `NaN` and was 
 > ⚠️ **Warning:** Delete the `/unsafe` route and `findByIdUnsafe` now. A vulnerable route left in the code is a real vulnerability.
 
 > 🏆 **Golden Rule:** **If input becomes part of the SQL text, the input can become SQL.** The fix keeps them separate (topic 205).
+
+
+## 🛡️ 205. Handling SQL Injection with Prepared Statements
+
+**What it does:** A **prepared statement** (also called a **parameterized query**) sends the **SQL text** and the **values** to Postgres **separately**. The values can only ever be data, never SQL.
+**Why it is used:** It makes the attack from topic 204 impossible, because Postgres has already parsed the query **before** the values arrive.
+**When to use it:** Always, for every value that comes from outside your code.
+
+**Analogy:** A **form with labeled boxes**. The wording is printed in advance, and whatever the person writes goes **only** in the box, never into the instructions.
+
+### Try it in `psql` first
+```sql
+PREPARE find_user (integer) AS
+  SELECT id, username FROM users WHERE id = $1;
+
+EXECUTE find_user(1);
+```
+**Output:**
+```
+PREPARE
+ id | username
+----+-----------
+  1 | monahan93
+(1 row)
+```
+**Now the attack:**
+```sql
+EXECUTE find_user('1 OR 1=1');
+```
+**Output:**
+```
+ERROR:  invalid input syntax for type integer: "1 OR 1=1"
+```
+Postgres treated the whole string as **one integer value**, and it isn't one. It was never parsed as SQL. Clean up:
+```sql
+DEALLOCATE find_user;
+```
+(Prepared statements last only for your session.)
+
+### The same thing in Node
+```js
+async function findById(id) {
+  const { rows } = await pool.query(
+    "SELECT id, username, bio FROM users WHERE id = $1",
+    [id]
+  );
+  return rows;
+}
+```
+Replace `findByIdUnsafe` in `user-repo.js` with this, and update the route to call it. Repeat the attack:
+```bash
+curl "http://localhost:3005/unsafe/users/1%20OR%201=1"
+```
+**Output:**
+```
+{"error":"Something went wrong"}
+```
+(The server log shows `invalid input syntax for type integer: "1 OR 1=1"`.) A real route would return `400` after validating the id.
+
+### What happens on the wire
+| Step | Message | Contains |
+|---|---|---|
+| 1. **Parse** | `SELECT ... WHERE id = $1` | The SQL **only** |
+| 2. **Bind** | `['1 OR 1=1']` | The values **only** |
+| 3. **Execute** | Run it | |
+
+The attacker's text arrives in step 2, **after** the query's shape is fixed.
+
+### Stacked statements are refused too
+```js
+await pool.query("SELECT 1; SELECT 2", ["x"]);
+```
+**Output:**
+```
+error: cannot insert multiple commands into a prepared statement
+```
+
+### Named prepared statements (a speed bonus)
+```js
+await pool.query({
+  name: "find-user-by-id",
+  text: "SELECT id, username, bio FROM users WHERE id = $1",
+  values: [id],
+});
+```
+With a `name`, each connection parses the query **once** and reuses it. Don't use names with a pooler in **transaction mode** (such as PgBouncer) unless it supports them.
+
+### Quick rules
+| Do | Don't |
+|---|---|
+| `pool.query("... $1", [value])` | `pool.query(`... ${value}`)` |
+| One `$n` per value | Build the string and then "clean" it |
+| Let Postgres convert types | Convert types by hand with regexes |
+
+> ⚠️ **Warning:** Parameters replace **values**, not names. You can't write `FROM $1` or `ORDER BY $1` (topic 206).
+
+> ⚠️ **Warning:** The `$1` goes **without quotes**. Writing `'$1'` makes it a literal string, not a parameter.
+
+> 🏆 **Golden Rule:** **SQL text and values travel separately.** That one habit removes the whole class of attack.
