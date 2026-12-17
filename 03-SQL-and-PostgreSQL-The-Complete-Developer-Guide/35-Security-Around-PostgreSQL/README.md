@@ -201,3 +201,95 @@ With a `name`, each connection parses the query **once** and reuses it. Don't us
 > ⚠️ **Warning:** The `$1` goes **without quotes**. Writing `'$1'` makes it a literal string, not a parameter.
 
 > 🏆 **Golden Rule:** **SQL text and values travel separately.** That one habit removes the whole class of attack.
+
+
+
+
+## 🔒 206. Preventing SQL Injection
+
+**What it does:** A checklist for staying safe, including the cases that **parameters can't cover**: column names, sort order, `LIKE`, lists, and the permissions your app's database user has.
+**Why it is used:** Parameters fix values. Real apps also need dynamic sorting, searching, and filtering.
+**When to use it:** Review it before shipping any endpoint that reaches the database.
+
+**Analogy:** Locking the door is step one. You also **limit which rooms each key opens**, so one stolen key can't empty the building.
+
+### The cases parameters can't handle
+| Need | Safe approach |
+|---|---|
+| **Column or table name** | A **whitelist** in your code, never the user's text |
+| **`ASC` or `DESC`** | `dir === "desc" ? "DESC" : "ASC"` |
+| **`LIKE` search** | Pass the **pattern as a value** |
+| **List of ids** | `= ANY($1)` with an array |
+| **A number from the URL** | Parameter, plus a type check |
+
+**Whitelist a sort column:**
+```js
+const SORTABLE = { username: "username", joined: "created_at" };
+
+async function find({ sort, dir }) {
+  const column = SORTABLE[sort] ?? "id";
+  const direction = dir === "desc" ? "DESC" : "ASC";
+  const { rows } = await pool.query(
+    `SELECT id, username FROM users ORDER BY ${column} ${direction}`
+  );
+  return rows;
+}
+```
+The interpolated pieces come from **your** constants, so user input can only **pick** among them. `sort=id;DROP TABLE users` finds nothing in `SORTABLE`, so it falls back to `id`.
+
+**`LIKE`, with the value parameterized:**
+```js
+const { rows } = await pool.query(
+  "SELECT id, username FROM users WHERE username ILIKE $1",
+  [`%${term}%`]
+);
+```
+Characters like `%` and `_` still work as wildcards inside the value. Escape them if you want a literal match.
+
+**A list of ids:**
+```js
+const { rows } = await pool.query(
+  "SELECT id, username FROM users WHERE id = ANY($1::int[])",
+  [[1, 2, 3]]
+);
+```
+Postgres receives **one** array parameter, whatever its length.
+
+### Limit what the app's database user can do
+Don't run your API as `postgres` (a superuser).
+```sql
+CREATE ROLE app_user LOGIN PASSWORD 'choose-a-strong-password';
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON users TO app_user;
+GRANT USAGE, SELECT ON SEQUENCE users_id_seq TO app_user;
+```
+**Output:**
+```
+CREATE ROLE
+GRANT
+GRANT
+```
+Now even a successful injection **can't** `DROP TABLE`, because `app_user` doesn't own the table. Run **migrations** with a separate, more powerful role.
+
+### The prevention checklist
+| # | Rule |
+|---|---|
+| 1 | **Every value is a parameter** (`$1`, `$2`) |
+| 2 | **Names and keywords** come from a whitelist |
+| 3 | **Validate** input: type, length, allowed values (topic 62) |
+| 4 | The app uses a **least-privilege** database role |
+| 5 | **Don't show** database error text to users (topic 68) |
+| 6 | Keep libraries updated, and **review** any raw SQL in code reviews |
+
+### With Prisma (your Next.js stack)
+| Call | Safe? |
+|---|---|
+| `db.user.findMany({ where: { id } })` | ✅ Always parameterized |
+| ``db.$queryRaw`SELECT ... WHERE id = ${id}` `` | ✅ The tagged template **turns `${}` into parameters** |
+| `db.$queryRawUnsafe("... " + id)` | ❌ Plain string concatenation |
+
+> ⚠️ **Warning:** Escaping quotes by hand (`value.replace("'", "''")`) is **not** a defense. Attackers know the edge cases, and parameters remove the need.
+
+> ⚠️ **Warning:** Whitelists must compare against **your own list**. Checking `if (column.startsWith("user"))` is not a whitelist.
+
+> 🏆 **Golden Rule:** **Parameters for values, whitelists for names, least privilege for the account.** Three layers, each one simple.
