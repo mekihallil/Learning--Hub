@@ -349,3 +349,75 @@ curl http://localhost:3005/users/1
 > ⚠️ **Warning:** Libraries such as `pg-camelcase` or `camelcase-keys` handle more cases. Check their docs before replacing the helper.
 
 > 🏆 **Golden Rule:** **Convert once, at the edge.** Every method that returns rows runs them through the helper.
+
+
+
+
+
+
+## 🔎 209. Finding Particular Users
+
+**What it does:** Looks up **one user by id** (`GET /users/:id`) and **by username** (`GET /users?username=...`), using `findById` and a new `findByUsername`.
+**Why it is used:** Most screens need one specific record, not the whole table.
+**When to use it:** Profile pages, login lookups, and anywhere a single user is needed.
+
+**Analogy:** Asking the librarian for **one specific book**, either by its shelf number (id) or by its title (username).
+
+### Add `findByUsername` to `UserRepo`
+```js
+static async findByUsername(username) {
+  const { rows } = await pool.query(
+    "SELECT * FROM users WHERE LOWER(username) = LOWER($1)",
+    [username]
+  );
+  return toCamelCase(rows);
+}
+```
+`LOWER` on both sides makes the match **case-insensitive** (topic 9).
+
+### Use it in the list route
+```js
+router.get("/users", async (req, res) => {
+  const { username } = req.query;
+  const users = username
+    ? await UserRepo.findByUsername(username)
+    : await UserRepo.find();
+  res.json(users);
+});
+```
+The `GET /users/:id` route from topic 206 already finds one user by id.
+
+### Try it
+```bash
+curl http://localhost:3005/users/2
+curl "http://localhost:3005/users?username=PFERRER"
+curl "http://localhost:3005/users?username=nobody"
+curl http://localhost:3005/users/99
+```
+**Output (your timestamps will differ):**
+```
+{"id":2,"createdAt":"2026-12-18T10:30:05.456Z","updatedAt":"2026-12-18T10:30:05.456Z","username":"pferrer","bio":null}
+[{"id":2,"createdAt":"2026-12-18T10:30:05.456Z","updatedAt":"2026-12-18T10:30:05.456Z","username":"pferrer","bio":null}]
+[]
+{"error":"User not found"}
+```
+
+### Which shape for which lookup?
+| Lookup | Returns | If nothing matches |
+|---|---|---|
+| By **id** (unique) | One object | `404` |
+| By **username** (unique here) | An array in this route | `[]` |
+
+Usernames are `UNIQUE` (topic 100), so a username lookup returns at most one row. It's still an array, so the route's shape stays the same for every query.
+
+### Make the username lookup fast
+`LOWER(username)` can't use the plain unique index (topic 147). For a big table, add an expression index in a **new migration**:
+```sql
+CREATE INDEX users_username_lower_idx ON users (LOWER(username));
+```
+
+> ⚠️ **Warning:** An id too big for an `INTEGER` column (like `99999999999`) makes Postgres raise `out of range for type integer`. Validate the range, or catch the error, so it returns a `400`.
+
+> ⚠️ **Warning:** Don't build a "search" with `LIKE '%' + input + '%'` from user text. `%` and `_` inside the input act as wildcards, so escape them or use parameters carefully.
+
+> 🏆 **Golden Rule:** **Look up by the unique column, return one row or a clear "not found."** Add an index for any column you search often.
