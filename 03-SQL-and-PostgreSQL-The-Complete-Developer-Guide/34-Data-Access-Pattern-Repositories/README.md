@@ -112,3 +112,103 @@ module.exports = UserRepo;
 > ⚠️ **Warning:** Always pass values as `$1`, `$2` **parameters**, never glued into the SQL string (topic 197).
 
 > 🏆 **Golden Rule:** **Name each method for what it does**, and return plain data, never `req` or `res`.
+
+
+
+
+
+
+
+
+## 🔌 206. Accessing the API
+
+**What it does:** Rewrites the router to **call the repository**, then tests it with `curl`.
+**Why it is used:** It proves the refactor works end to end, and it shows the response shape (which has a surprise, topic 207).
+**When to use it:** Right after creating the repository.
+
+**Analogy:** Swapping the **kitchen** while the **waiters** keep taking the same orders.
+
+### `src/routes/users.js`
+```js
+const express = require("express");
+const UserRepo = require("../repos/user-repo");
+
+const router = express.Router();
+
+router.get("/users", async (req, res) => {
+  res.json(await UserRepo.find());
+});
+
+router.get("/users/:id", async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: "Invalid id" });
+
+  const user = await UserRepo.findById(id);
+  if (!user) return res.status(404).json({ error: "User not found" });
+  res.json(user);
+});
+
+router.post("/users", async (req, res) => {
+  const { username, bio = null } = req.body ?? {};
+  if (!username) return res.status(400).json({ error: "username is required" });
+
+  try {
+    res.status(201).json(await UserRepo.insert(username, bio));
+  } catch (err) {
+    if (err.code === "23505") return res.status(409).json({ error: "Username already taken" });
+    if (err.code === "23514") return res.status(400).json({ error: "Username is too short" });
+    throw err;
+  }
+});
+
+router.put("/users/:id", async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: "Invalid id" });
+
+  const { username = null, bio = null } = req.body ?? {};
+  const user = await UserRepo.update(id, username, bio);
+  if (!user) return res.status(404).json({ error: "User not found" });
+  res.json(user);
+});
+
+router.delete("/users/:id", async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: "Invalid id" });
+
+  const deleted = await UserRepo.delete(id);
+  if (!deleted) return res.status(404).json({ error: "User not found" });
+  res.status(204).end();
+});
+
+module.exports = router;
+```
+The routes now contain **no SQL**. `app.js` and `index.js` stay as they were.
+
+### Start fresh data
+```sql
+TRUNCATE users RESTART IDENTITY;
+```
+**Output:**
+```
+TRUNCATE TABLE
+```
+Run the server (`npm run dev`), then:
+```bash
+curl -X POST http://localhost:3005/users -H "Content-Type: application/json" -d '{"username":"monahan93","bio":"Hello"}'
+curl -X POST http://localhost:3005/users -H "Content-Type: application/json" -d '{"username":"pferrer"}'
+curl http://localhost:3005/users
+```
+**Output (formatted, and your timestamps will differ):**
+```
+[
+  {"id":1,"created_at":"2026-12-18T10:30:00.123Z","updated_at":"2026-12-18T10:30:00.123Z","username":"monahan93","bio":"Hello"},
+  {"id":2,"created_at":"2026-12-18T10:30:05.456Z","updated_at":"2026-12-18T10:30:05.456Z","username":"pferrer","bio":null}
+]
+```
+Everything works. But look at the keys: `created_at` and `updated_at` (topic 207).
+
+> ⚠️ **Warning:** On Windows PowerShell, use `curl.exe` instead of `curl`.
+
+> ⚠️ **Warning:** `PUT` with neither field sends two `NULL`s, so `COALESCE` keeps the old values and only `updated_at` changes.
+
+> 🏆 **Golden Rule:** **After a refactor, the API's behavior must not change.** Test every route again.
