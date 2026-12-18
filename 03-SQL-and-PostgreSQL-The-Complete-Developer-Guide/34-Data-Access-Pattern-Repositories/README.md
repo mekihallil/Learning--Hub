@@ -258,3 +258,94 @@ The `pg` driver returns column names **exactly as the database has them**.
 > ⚠️ **Warning:** Decide the convention **once**, in one layer, so the rest of the app never thinks about it.
 
 > 🏆 **Golden Rule:** **The database speaks `snake_case`, JavaScript speaks `camelCase`, and the repository translates.**
+
+
+
+
+
+
+
+## 🔧 208. Fixing Casing
+
+**What it does:** Adds a small `toCamelCase` helper that renames every row's keys, and uses it inside the repository.
+**Why it is used:** The fix lives in **one place**. Routes and the frontend never see `snake_case`.
+**When to use it:** Whenever you use plain `pg` (not an ORM).
+
+**Analogy:** A **translator at the border**. Everything crossing from the database is converted once.
+
+### `src/repos/utils/to-camel-case.js`
+```js
+module.exports = (rows) =>
+  rows.map((row) => {
+    const converted = {};
+    for (const key in row) {
+      const camel = key.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
+      converted[camel] = row[key];
+    }
+    return converted;
+  });
+```
+Only the **keys** change. Values, including `Date` objects, stay as they are.
+
+### Test the helper alone
+```bash
+node -e "const t = require('./src/repos/utils/to-camel-case'); console.log(t([{ created_at: 1, user_id: 2 }]))"
+```
+**Output:**
+```
+[ { createdAt: 1, userId: 2 } ]
+```
+
+### Use it in `user-repo.js`
+```js
+const pool = require("../pool");
+const toCamelCase = require("./utils/to-camel-case");
+
+class UserRepo {
+  static async find() {
+    const { rows } = await pool.query("SELECT * FROM users ORDER BY id");
+    return toCamelCase(rows);
+  }
+
+  static async findById(id) {
+    const { rows } = await pool.query("SELECT * FROM users WHERE id = $1", [id]);
+    return toCamelCase(rows)[0];
+  }
+
+  static async insert(username, bio) {
+    const { rows } = await pool.query(
+      "INSERT INTO users (username, bio) VALUES ($1, $2) RETURNING *",
+      [username, bio]
+    );
+    return toCamelCase(rows)[0];
+  }
+
+  // update(...) also returns toCamelCase(rows)[0]
+  // delete(...) is unchanged, because it returns a boolean
+}
+```
+`toCamelCase(rows)[0]` is `undefined` when there are no rows, which the routes already treat as "not found."
+
+### Check the fix
+```bash
+curl http://localhost:3005/users/1
+```
+**Output (your timestamps will differ):**
+```
+{"id":1,"createdAt":"2026-12-18T10:30:00.123Z","updatedAt":"2026-12-18T10:30:00.123Z","username":"monahan93","bio":"Hello"}
+```
+`createdAt` and `updatedAt` now match JavaScript style.
+
+### Limits of this helper
+| Case | Behavior |
+|---|---|
+| `user_id` | becomes `userId` ✅ |
+| Names with digits, like `address_2` | stay as `address_2`, because the regex only matches letters |
+| **Nested** objects (JSON columns) | their keys are not converted |
+| `NULL` values | stay `null` ✅ |
+
+> ⚠️ **Warning:** Going the other way (from JSON to SQL) isn't automatic. Request keys like `createdAt` must still be mapped to columns by hand.
+
+> ⚠️ **Warning:** Libraries such as `pg-camelcase` or `camelcase-keys` handle more cases. Check their docs before replacing the helper.
+
+> 🏆 **Golden Rule:** **Convert once, at the edge.** Every method that returns rows runs them through the helper.
