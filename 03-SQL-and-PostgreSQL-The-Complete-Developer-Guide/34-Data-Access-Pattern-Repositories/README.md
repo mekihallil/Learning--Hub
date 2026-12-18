@@ -212,3 +212,49 @@ Everything works. But look at the keys: `created_at` and `updated_at` (topic 207
 > ⚠️ **Warning:** `PUT` with neither field sends two `NULL`s, so `COALESCE` keeps the old values and only `updated_at` changes.
 
 > 🏆 **Golden Rule:** **After a refactor, the API's behavior must not change.** Test every route again.
+
+
+
+
+
+
+## 🔠 207. Casing Issues
+
+**What it does:** Explains the **mismatch** between the database's `snake_case` (`created_at`) and JavaScript's `camelCase` (`createdAt`).
+**Why it is used:** The mismatch is silent. The query works, the JSON is valid, and your frontend quietly reads `undefined`.
+**When to use it:** Any time rows go from Postgres to JavaScript.
+
+**Analogy:** Two people using **different spellings** of the same word. They don't disagree, but searching one spelling never finds the other.
+
+### See the bug
+```bash
+node -e "fetch('http://localhost:3005/users/1').then(r=>r.json()).then(u=>console.log(u.createdAt, u.created_at))"
+```
+**Output:**
+```
+undefined 2026-12-18T10:30:00.123Z
+```
+`user.createdAt` is `undefined`. The API sent `created_at`.
+
+### Why it happens
+| Place | Convention | Why |
+|---|---|---|
+| **PostgreSQL** | `snake_case` | Unquoted names fold to lowercase (topic 4) |
+| **JavaScript** | `camelCase` | The language's style |
+
+The `pg` driver returns column names **exactly as the database has them**.
+
+### Options
+| Option | Verdict |
+|---|---|
+| Name columns `"createdAt"` in the database | ❌ Needs double quotes in every query (topic 4) |
+| Alias each column: `created_at AS "createdAt"` | ⚠️ Repetitive, and easy to forget |
+| **Convert rows in the repository** | ✅ One helper, used everywhere (topic 208) |
+| Use an ORM (Prisma maps names for you) | ✅ If you already use one |
+| Use `snake_case` in JavaScript too | ⚠️ Works, but fights the language style |
+
+> ⚠️ **Warning:** Other mismatches exist too. `pg` returns `COUNT(*)` and `bigint` as **strings**, and timestamps as `Date` objects (JSON turns them into ISO strings).
+
+> ⚠️ **Warning:** Decide the convention **once**, in one layer, so the rest of the app never thinks about it.
+
+> 🏆 **Golden Rule:** **The database speaks `snake_case`, JavaScript speaks `camelCase`, and the repository translates.**
