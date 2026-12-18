@@ -43,3 +43,72 @@ src/
 
 
 
+
+## 🧱 205. Creating a Repository
+
+**What it does:** Builds `UserRepo` with one method per query, using the `pg` pool.
+**Why it is used:** Each method has a clear name, so routes read like plain English.
+**When to use it:** After you've written the SQL in routes (topic 203), as a refactor.
+
+**Analogy:** A **menu**. Each dish (method) has a name, and the kitchen details stay hidden.
+
+### `src/repos/user-repo.js`
+```js
+const pool = require("../pool");
+
+class UserRepo {
+  static async find() {
+    const { rows } = await pool.query("SELECT * FROM users ORDER BY id");
+    return rows;
+  }
+
+  static async findById(id) {
+    const { rows } = await pool.query("SELECT * FROM users WHERE id = $1", [id]);
+    return rows[0];
+  }
+
+  static async insert(username, bio) {
+    const { rows } = await pool.query(
+      "INSERT INTO users (username, bio) VALUES ($1, $2) RETURNING *",
+      [username, bio]
+    );
+    return rows[0];
+  }
+
+  static async update(id, username, bio) {
+    const { rows } = await pool.query(
+      `UPDATE users
+       SET username = COALESCE($1, username),
+           bio = COALESCE($2, bio),
+           updated_at = NOW()
+       WHERE id = $3
+       RETURNING *`,
+      [username, bio, id]
+    );
+    return rows[0];
+  }
+
+  static async delete(id) {
+    const { rowCount } = await pool.query("DELETE FROM users WHERE id = $1", [id]);
+    return rowCount > 0;
+  }
+}
+
+module.exports = UserRepo;
+```
+
+### The pattern
+| Method | Returns |
+|---|---|
+| `find()` | An array of users |
+| `findById(id)` | One user, or `undefined` |
+| `insert(...)`, `update(...)` | The saved row (`RETURNING *`, topic 26) |
+| `delete(id)` | `true` or `false` |
+
+`static` means you call `UserRepo.find()` without creating an object. A plain module of functions works just as well.
+
+> ⚠️ **Warning:** `SELECT *` and `RETURNING *` return **every column**, including ones you may not want to send to clients later.
+
+> ⚠️ **Warning:** Always pass values as `$1`, `$2` **parameters**, never glued into the SQL string (topic 197).
+
+> 🏆 **Golden Rule:** **Name each method for what it does**, and return plain data, never `req` or `res`.
