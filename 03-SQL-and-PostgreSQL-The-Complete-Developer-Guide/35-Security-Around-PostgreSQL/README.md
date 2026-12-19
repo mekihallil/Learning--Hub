@@ -1,4 +1,4 @@
-## 💉 204. SQL Injection Exploits
+## 💉 210. SQL Injection Exploits
 
 **What it does:** **SQL injection** happens when user input is pasted **into the SQL text**, so an attacker can change what the query means. It's one of the most common and most damaging web vulnerabilities.
 **Why it is used here:** To feel how easily it happens, so the fix in topics 205 and 206 sticks.
@@ -104,7 +104,7 @@ That route converted `id` to a number first, so `1 OR 1=1` became `NaN` and was 
 > 🏆 **Golden Rule:** **If input becomes part of the SQL text, the input can become SQL.** The fix keeps them separate (topic 205).
 
 
-## 🛡️ 205. Handling SQL Injection with Prepared Statements
+## 🛡️ 211. Handling SQL Injection with Prepared Statements
 
 **What it does:** A **prepared statement** (also called a **parameterized query**) sends the **SQL text** and the **values** to Postgres **separately**. The values can only ever be data, never SQL.
 **Why it is used:** It makes the attack from topic 204 impossible, because Postgres has already parsed the query **before** the values arrive.
@@ -205,7 +205,7 @@ With a `name`, each connection parses the query **once** and reuses it. Don't us
 
 
 
-## 🔒 206. Preventing SQL Injection
+## 🔒 212. Preventing SQL Injection
 
 **What it does:** A checklist for staying safe, including the cases that **parameters can't cover**: column names, sort order, `LIKE`, lists, and the permissions your app's database user has.
 **Why it is used:** Parameters fix values. Real apps also need dynamic sorting, searching, and filtering.
@@ -297,7 +297,7 @@ Now even a successful injection **can't** `DROP TABLE`, because `app_user` doesn
 
 
 
-## 📮 207. Reminder on Post Requests
+## 📮 213. Reminder on Post Requests
 
 **What it does:** A quick refresher on how a **`POST` request** carries data to your server, and why `req.body` is sometimes empty.
 **Why it is used:** The next topics read `req.body` to create, update, and delete users, and most early bugs are "the body didn't arrive."
@@ -350,3 +350,83 @@ In **Express 5**, `req.body` is `undefined` when nothing parsed it, so always wr
 curl -X POST http://localhost:3005/echo -H "Content-Type: application/json" -d '{"username":'
 ```
 **Output:** a `400` error from the body parser, which reaches your error handler
+
+
+
+
+
+
+## ➕ 214. Inserting Users
+
+**What it does:** `POST /users` calls `UserRepo.insert`, which runs `INSERT ... RETURNING *` and sends the **saved row** back.
+**Why it is used:** The database creates the `id` and timestamps, so you need them back.
+**When to use it:** Any "create" action.
+
+**Analogy:** Filling in a **registration form**. The clerk checks it, files it, and hands you your **membership card** (the saved row).
+
+### The pieces
+```js
+// repo
+static async insert(username, bio) {
+  const { rows } = await pool.query(
+    "INSERT INTO users (username, bio) VALUES ($1, $2) RETURNING *",
+    [username, bio]
+  );
+  return toCamelCase(rows)[0];
+}
+
+// route
+router.post("/users", async (req, res) => {
+  const { username, bio = null } = req.body ?? {};
+  if (!username) return res.status(400).json({ error: "username is required" });
+  try {
+    res.status(201).json(await UserRepo.insert(username, bio));
+  } catch (err) {
+    if (err.code === "23505") return res.status(409).json({ error: "Username already taken" });
+    if (err.code === "23514") return res.status(400).json({ error: "Username is too short" });
+    throw err;
+  }
+});
+```
+
+### Try it
+```bash
+curl -X POST http://localhost:3005/users -H "Content-Type: application/json" -d '{"username":"si93onis","bio":"Hi"}'
+```
+**Output:**
+```
+{"id":3,"createdAt":"2026-12-18T10:40:00.123Z","updatedAt":"2026-12-18T10:40:00.123Z","username":"si93onis","bio":"Hi"}
+```
+**Failures:**
+```bash
+curl -X POST http://localhost:3005/users -H "Content-Type: application/json" -d '{"username":"pferrer"}'
+curl -X POST http://localhost:3005/users -H "Content-Type: application/json" -d '{"username":"ab"}'
+curl -X POST http://localhost:3005/users -H "Content-Type: application/json" -d '{}'
+```
+**Output:**
+```
+{"error":"Username already taken"}      (409)
+{"error":"Username is too short"}       (400)
+{"error":"username is required"}        (400)
+```
+The first two reached the database and **used up ids 4 and 5** (topic 26). The third was stopped by the route, so the next new user gets id 6.
+
+### Rules
+| Rule | Why |
+|---|---|
+| **Pick only the fields you allow** (`username`, `bio`) | Never pass `req.body` straight into SQL, or clients could set `id` or `createdAt` |
+| **Let the constraint decide uniqueness** | "Does it exist, then insert" can lose a race. `UNIQUE` can't (topic 100) |
+| Map **error codes** to friendly answers | `23505` becomes `409`, `23514` becomes `400` (topic 104) |
+| Return **`201`** and the new row | The client learns the new `id` |
+
+### Variation: silently skip duplicates
+```sql
+INSERT INTO users (username) VALUES ($1) ON CONFLICT (username) DO NOTHING RETURNING *;
+```
+On a conflict it returns **no row**, so check for that.
+
+> ⚠️ **Warning:** Check the route's validation against the database's. The route says "required," and the database says "at least 3 characters."
+
+> ⚠️ **Warning:** A `username` over 30 characters raises `22001` (value too long). Catch it, or validate the length first.
+
+> 🏆 **Golden Rule:** **Validate in the route, enforce in the database, and return the saved row.**
