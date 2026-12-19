@@ -430,3 +430,102 @@ On a conflict it returns **no row**, so check for that.
 > ⚠️ **Warning:** A `username` over 30 characters raises `22001` (value too long). Catch it, or validate the length first.
 
 > 🏆 **Golden Rule:** **Validate in the route, enforce in the database, and return the saved row.**
+
+
+
+
+
+## ✏️ 215. Handling Updates
+
+**What it does:** `PUT /users/:id` changes **only the fields the client sent**, bumps `updated_at`, and returns the updated row.
+**Why it is used:** Clients rarely send every field. The `COALESCE` version in topic 206 has a flaw: it can't **clear** a field.
+**When to use it:** Any "edit" action.
+
+**Analogy:** **Correcting a form with a pen.** Cross out only what changed, and leave the rest alone.
+
+### The flaw with `COALESCE`
+```sql
+bio = COALESCE($2, bio)
+```
+Sending `{"bio": null}` means "clear it," but `COALESCE` reads `NULL` as "not sent," so **the bio is never cleared**.
+
+### The fix: pass a flag for each field
+```js
+// repo
+static async update(id, fields) {
+  const { rows } = await pool.query(
+    `UPDATE users
+     SET username = CASE WHEN $1::boolean THEN $2 ELSE username END,
+         bio      = CASE WHEN $3::boolean THEN $4 ELSE bio END,
+         updated_at = NOW()
+     WHERE id = $5
+     RETURNING *`,
+    ["username" in fields, fields.username ?? null, "bio" in fields, fields.bio ?? null, id]
+  );
+  return toCamelCase(rows)[0];
+}
+
+// route
+router.put("/users/:id", async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: "Invalid id" });
+
+  const { username, bio } = req.body ?? {};
+  const fields = {};
+  if (username !== undefined) fields.username = username;
+  if (bio !== undefined) fields.bio = bio;
+  if (Object.keys(fields).length === 0)
+    return res.status(400).json({ error: "Nothing to update" });
+
+  try {
+    const user = await UserRepo.update(id, fields);
+    if (!user) return res.status(404).json({ error: "User not found" });
+    res.json(user);
+  } catch (err) {
+    if (err.code === "23505") return res.status(409).json({ error: "Username already taken" });
+    if (err.code === "23514" || err.code === "23502")
+      return res.status(400).json({ error: "Invalid username" });
+    throw err;
+  }
+});
+```
+`"bio" in fields` is `true` even when the value is `null`, so **sent `null` clears** and **not sent leaves it**.
+
+### Try it
+```bash
+curl -X PUT http://localhost:3005/users/2 -H "Content-Type: application/json" -d '{"bio":"Photographer"}'
+curl -X PUT http://localhost:3005/users/2 -H "Content-Type: application/json" -d '{"bio":null}'
+```
+**Output (timestamps will differ):**
+```
+{"id":2,"createdAt":"2026-12-18T10:30:05.456Z","updatedAt":"2026-12-18T10:45:00.789Z","username":"pferrer","bio":"Photographer"}
+{"id":2,"createdAt":"2026-12-18T10:30:05.456Z","updatedAt":"2026-12-18T10:45:10.321Z","username":"pferrer","bio":null}
+```
+`updatedAt` moved forward, and `bio` was cleared.
+
+**Failures:**
+```bash
+curl -X PUT http://localhost:3005/users/99 -H "Content-Type: application/json" -d '{"bio":"x"}'
+curl -X PUT http://localhost:3005/users/2  -H "Content-Type: application/json" -d '{"username":"monahan93"}'
+curl -X PUT http://localhost:3005/users/2  -H "Content-Type: application/json" -d '{}'
+```
+**Output:**
+```
+{"error":"User not found"}              (404)
+{"error":"Username already taken"}      (409)
+{"error":"Nothing to update"}           (400)
+```
+
+### Notes
+| Topic | Detail |
+|---|---|
+| **`PUT` vs `PATCH`** | `PUT` should replace the **whole** record, and `PATCH` changes **part** of it. This route behaves like `PATCH`, and many APIs still call it `PUT`. Pick one and stay consistent |
+| **`updated_at`** | Postgres doesn't update it for you, so the query sets it (topic 129). A trigger can do it automatically |
+| **`WHERE id = $5`** | Forgetting it updates **every** row (topic 18) |
+| **No row matched** | `RETURNING` gives nothing, so reply `404` |
+
+> ⚠️ **Warning:** Only update fields you allow. Never loop over `req.body` keys and build column names from them.
+
+> ⚠️ **Warning:** Two people editing at once means **the last write wins**. For sensitive data, add a `version` column or use `SELECT ... FOR UPDATE` (topic 200).
+
+> 🏆 **Golden Rule:** **Distinguish "not sent" from "sent as null."** Update only what was sent, set `updated_at`, and return the new row.
