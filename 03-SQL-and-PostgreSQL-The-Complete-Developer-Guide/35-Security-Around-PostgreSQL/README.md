@@ -529,3 +529,100 @@ curl -X PUT http://localhost:3005/users/2  -H "Content-Type: application/json" -
 > ⚠️ **Warning:** Two people editing at once means **the last write wins**. For sensitive data, add a `version` column or use `SELECT ... FOR UPDATE` (topic 200).
 
 > 🏆 **Golden Rule:** **Distinguish "not sent" from "sent as null."** Update only what was sent, set `updated_at`, and return the new row.
+
+
+
+
+
+
+
+## 🗑️ 216. And, Finally, Delete
+
+**What it does:** `DELETE /users/:id` removes the row and replies **`204`** (success, no body), or **`404`** if there was nothing to delete.
+**Why it is used:** It completes the CRUD set. Deleting is the riskiest action, so the details matter.
+**When to use it:** Account removal, cleanup, and admin tools.
+
+**Analogy:** **Shredding a file.** Once it's gone you can't get it back, so check twice.
+
+### The pieces
+```js
+// repo: RETURNING lets you see what was removed
+static async delete(id) {
+  const { rows } = await pool.query("DELETE FROM users WHERE id = $1 RETURNING *", [id]);
+  return toCamelCase(rows)[0];
+}
+
+// route
+router.delete("/users/:id", async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: "Invalid id" });
+
+  try {
+    const deleted = await UserRepo.delete(id);
+    if (!deleted) return res.status(404).json({ error: "User not found" });
+    res.status(204).end();
+  } catch (err) {
+    if (err.code === "23503")
+      return res.status(409).json({ error: "User still has related records" });
+    throw err;
+  }
+});
+```
+`RETURNING *` lets you log the removed user, or return it with `200` instead of `204`.
+
+### Try it
+```bash
+curl -i -X DELETE http://localhost:3005/users/3
+curl http://localhost:3005/users/3
+curl -X DELETE http://localhost:3005/users/3
+curl http://localhost:3005/users
+```
+**Output (headers trimmed, timestamps will differ):**
+```
+HTTP/1.1 204 No Content
+{"error":"User not found"}                                   (404)
+{"error":"User not found"}                                   (404)
+[{"id":1,...,"username":"monahan93"...},{"id":2,...,"username":"pferrer"...}]
+```
+The second delete finds nothing, so it's a `404`. The list shows only ids 1 and 2, with 3 gone.
+
+### What about related rows?
+It depends on the foreign key's `ON DELETE` rule (topics 32 to 34):
+
+| Rule on `posts.user_id` | Deleting a user who has posts |
+|---|---|
+| `ON DELETE CASCADE` | The posts are **deleted too** |
+| `ON DELETE SET NULL` | The posts stay, with no owner |
+| No rule (`NO ACTION`) | **Error `23503`**, which the route turns into `409` |
+
+### Soft delete: mark, don't remove
+Many apps hide rows instead of deleting them, so they can be restored:
+```sql
+ALTER TABLE users ADD COLUMN deleted_at TIMESTAMPTZ;
+
+UPDATE users SET deleted_at = NOW() WHERE id = $1;      -- "delete"
+SELECT * FROM users WHERE deleted_at IS NULL;            -- every read must filter
+```
+| | Hard delete | Soft delete |
+|---|---|---|
+| Recoverable | ❌ (backup only) | ✅ |
+| Every query needs `WHERE deleted_at IS NULL` | No | **Yes** |
+| Unique usernames | Freed immediately | Still taken, unless the index is partial |
+| Privacy rules (such as erasure requests) | Simple | May still require real deletion |
+
+### The finished API
+| Route | Repository method | SQL | Success |
+|---|---|---|---|
+| `GET /users` | `find`, `findByUsername` | `SELECT` | `200` |
+| `GET /users/:id` | `findById` | `SELECT ... WHERE id` | `200` or `404` |
+| `POST /users` | `insert` | `INSERT ... RETURNING` | `201` |
+| `PUT /users/:id` | `update` | `UPDATE ... RETURNING` | `200` or `404` |
+| `DELETE /users/:id` | `delete` | `DELETE ... RETURNING` | `204` or `404` |
+
+> ⚠️ **Warning:** **`DELETE` without `WHERE` removes every row.** Always include `WHERE id = $1` (topic 19).
+
+> ⚠️ **Warning:** Anyone who can call this route can delete any user. Add login and permission checks before going live.
+
+> ⚠️ **Warning:** A cascade can remove **a lot** (posts, comments, likes). Test it on practice data first (topic 35).
+
+> 🏆 **Golden Rule:** **Delete by id, reply `204` or `404`, and know your cascade rules.** Prefer a soft delete when you may need to undo it.
