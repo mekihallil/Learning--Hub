@@ -303,3 +303,100 @@ It shows your original users, untouched.
 > ⚠️ **Warning:** When the schema changes, run the migrations on the test database too, or tests fail with `relation "..." does not exist`.
 
 > 🏆 **Golden Rule:** **Tests get their own database, with its name checked, and a clean table before every test.**
+
+
+
+
+
+## 🔚 220. Disconnecting After Tests
+
+**What it does:** Closes the connection pool when the tests finish, so **Jest can exit** instead of hanging.
+**Why it is used:** An open `pg` pool keeps the Node process alive, waiting for more queries that never come.
+**When to use it:** Every project that opens a database connection in tests.
+
+**Analogy:** **Turning off the lights** when you leave. The building (Jest) can't lock up while a light is still on.
+
+### The fix: close the pool after all tests
+```js
+afterAll(async () => {
+  await pool.end();
+});
+```
+`pool.end()` closes every connection, and it returns a promise, so you `await` it.
+
+### Do it once for every test file
+Closing the pool in each file is easy to forget. Create `test/setup-after-env.js`:
+```js
+const pool = require("../src/pool");
+
+afterAll(async () => {
+  await pool.end();
+});
+```
+Register it:
+```json
+"jest": {
+  "testEnvironment": "node",
+  "setupFiles": ["./test/setup-env.js"],
+  "setupFilesAfterEnv": ["./test/setup-after-env.js"]
+}
+```
+| Setting | Runs | Has `afterAll`? |
+|---|---|---|
+| `setupFiles` | **Before** the test framework loads | ❌ No |
+| `setupFilesAfterEnv` | **After** the framework loads, before each test file | ✅ Yes |
+
+Each test file gets its **own** module registry, so each one gets its own pool. This setup file closes it in every file, and the pool isn't connected until a query runs, so it costs nothing.
+
+### Run the tests again
+```bash
+npm test
+```
+**Output (shape):**
+```
+ PASS  test/users.test.js
+  POST /users
+    ✓ creates a user (41 ms)
+    ✓ rejects a duplicate username and saves nothing (17 ms)
+
+Test Suites: 1 passed, 1 total
+Tests:       2 passed, 2 total
+Time:        0.8 s
+Ran all test suites.
+```
+The prompt returns immediately. 🎉
+
+### Quick fixes people try (and why not)
+| Fix | Verdict |
+|---|---|
+| `pool.end()` in `afterAll` | ✅ The right fix |
+| `jest --forceExit` | ⚠️ Kills Jest with connections still open. It **hides** the problem |
+| `jest --detectOpenHandles` | ✅ A **diagnostic**: it lists what is keeping Jest alive |
+
+### Common mistakes
+| Mistake | Symptom |
+|---|---|
+| Closing the pool in **two** places | `Error: Called end on pool more than once` |
+| Closing it in `afterEach` | `Cannot use a pool after calling end on the pool` |
+| Forgetting `await` | The process may exit before the connections close |
+| Running the **dev server** with the same pool code | Fine. Only the **tests** close the pool |
+
+### Your finished test setup
+```
+test/
+├── setup-env.js          ← loads .env.test, checks the _test name
+├── setup-after-env.js    ← closes the pool after every test file
+└── users.test.js         ← the tests
+```
+| Step | Where |
+|---|---|
+| Choose the test database | `setup-env.js` |
+| Clean the table | `beforeEach` in each test file |
+| Test the behavior | `it(...)` blocks |
+| Close the pool | `setup-after-env.js` |
+
+> ⚠️ **Warning:** If Jest still hangs, run `npx jest --detectOpenHandles`. It points at what's still open (often a second pool or an unfinished server).
+
+> ⚠️ **Warning:** Don't call `app.listen` in the code your tests import. Tests use Supertest, which doesn't need a port (topic 203).
+
+> 🏆 **Golden Rule:** **Whatever you open in a test, you close in a test.** `pool.end()` in `afterAll` lets Jest finish cleanly.
