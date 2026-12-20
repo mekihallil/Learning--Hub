@@ -158,3 +158,148 @@ Read it as: "I expected a difference of 1, and I got 0."
 > ⚠️ **Warning:** Test the **failure path** as well as the happy path. The duplicate test proves the constraint and the `409` both work.
 
 > 🏆 **Golden Rule:** **Assert on the database, not only on the response.** Count before, act, count after.
+
+
+
+
+
+## 🔌 219. Connecting to a DB For Tests
+
+**What it does:** Creates a **separate test database**, runs the migrations on it, points Jest at it, and **cleans the table before each test**.
+**Why it is used:** Tests create and delete rows constantly. They must never touch real data, and each test needs a **known starting state**.
+**When to use it:** Once per project, before running any database test.
+
+**Analogy:** A **practice kitchen** next to the real one. Cooks can burn things there, and the restaurant's customers never notice.
+
+### Step 1: create the database
+```sql
+CREATE DATABASE social_api_test;
+```
+**Output:**
+```
+CREATE DATABASE
+```
+
+### Step 2: run the migrations on it
+The `_test` database needs the same tables. Point the tool at it for **one** command.
+
+**macOS or Linux:**
+```bash
+DATABASE_URL=postgres://postgres:YOURPASSWORD@localhost:5432/social_api_test npm run migrate up
+```
+**Windows PowerShell:**
+```powershell
+$env:DATABASE_URL="postgres://postgres:YOURPASSWORD@localhost:5432/social_api_test"
+npm run migrate up
+Remove-Item Env:DATABASE_URL
+```
+**Windows Command Prompt:**
+```
+set "DATABASE_URL=postgres://postgres:YOURPASSWORD@localhost:5432/social_api_test"
+npm run migrate up
+set DATABASE_URL=
+```
+**Output (shape):**
+```
+> Migrating files:
+> - 1796870000000_add-users-table
+Migrations complete!
+```
+The last line in the Windows examples **removes** the variable, so the next `npm run dev` doesn't accidentally use the test database. Check the result:
+```sql
+\c social_api_test
+\dt
+```
+**Output:**
+```
+             List of relations
+ Schema |     Name     | Type  |  Owner
+--------+--------------+-------+----------
+ public | pgmigrations | table | postgres
+ public | users        | table | postgres
+(2 rows)
+```
+
+### Step 3: a test connection string
+Create `.env.test`:
+```
+DATABASE_URL=postgres://postgres:YOURPASSWORD@localhost:5432/social_api_test
+```
+Add it to `.gitignore`, because it holds a password:
+```
+.env.test
+```
+
+### Step 4: load it before any test, with a safety check
+Create `test/setup-env.js`:
+```js
+require("dotenv").config({ path: ".env.test", override: true });
+
+const url = process.env.DATABASE_URL;
+if (!url) throw new Error("DATABASE_URL is missing. Create .env.test");
+
+const dbName = new URL(url).pathname.slice(1);
+if (!dbName.endsWith("_test")) {
+  throw new Error(`Refusing to run tests on "${dbName}". The database name must end with _test.`);
+}
+```
+Register it in `package.json`:
+```json
+"jest": {
+  "testEnvironment": "node",
+  "setupFiles": ["./test/setup-env.js"]
+}
+```
+| Piece | Why |
+|---|---|
+| `setupFiles` | Runs before each test file loads, so `src/pool.js` reads the **test** URL |
+| `override: true` | `.env.test` wins over any `DATABASE_URL` left in your terminal |
+| The `_test` name check | **Stops a catastrophe**: tests refuse to run on a real database |
+
+### Step 5: start every test from a clean table
+Add to `test/users.test.js`, after the `require` lines:
+```js
+const pool = require("../src/pool");
+
+beforeEach(async () => {
+  await pool.query("TRUNCATE users RESTART IDENTITY");
+});
+```
+`beforeEach` runs before every test. `TRUNCATE ... RESTART IDENTITY` empties the table and resets the ids (topic 135).
+
+### Step 6: run the tests
+```bash
+npm test
+```
+**Output (shape; timings will differ):**
+```
+ PASS  test/users.test.js
+  POST /users
+    ✓ creates a user (45 ms)
+    ✓ rejects a duplicate username and saves nothing (18 ms)
+
+Test Suites: 1 passed, 1 total
+Tests:       2 passed, 2 total
+Time:        0.9 s
+```
+Both pass, **but the terminal doesn't come back**. After a while Jest prints:
+```
+Jest did not exit one second after the test run has completed.
+This usually means that there are asynchronous operations that weren't stopped in your tests.
+```
+Press `Ctrl + C`. Topic 220 fixes the cause.
+
+### Prove your dev data is safe
+```sql
+\c social_api
+SELECT COUNT(*) FROM users;
+```
+It shows your original users, untouched.
+
+> ⚠️ **Warning:** `TRUNCATE` deletes **everything** in the table. That's only safe because of the `_test` check above.
+
+> ⚠️ **Warning:** `--runInBand` matters here. Parallel test files would truncate each other's rows mid-test.
+
+> ⚠️ **Warning:** When the schema changes, run the migrations on the test database too, or tests fail with `relation "..." does not exist`.
+
+> 🏆 **Golden Rule:** **Tests get their own database, with its name checked, and a clean table before every test.**
