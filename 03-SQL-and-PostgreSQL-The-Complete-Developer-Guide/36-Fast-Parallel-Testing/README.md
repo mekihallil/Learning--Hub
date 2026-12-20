@@ -69,3 +69,92 @@ Topic 203 split them on purpose. Tests import `app` and let Supertest call it di
 > ⚠️ **Warning:** A passing test only proves what it checks. A weak test gives false confidence.
 
 > 🏆 **Golden Rule:** **Arrange, act, assert.** Keep each test small and about one behavior.
+
+
+
+
+
+## ✅ 218. Assertions Around User Count
+
+**What it does:** Writes the first real tests. A test creates a user through the API, then **asserts** that the number of users in the database went up by exactly one.
+**Why it is used:** The HTTP reply (`201`) can say "created" while nothing was actually saved. Counting rows checks the **database**, not just the answer.
+**When to use it:** For any route that creates or deletes rows.
+
+**Analogy:** **Counting the cash drawer** before and after a sale, instead of trusting the receipt.
+
+### Step 1: add a `count` method to `UserRepo`
+```js
+static async count() {
+  const { rows } = await pool.query("SELECT COUNT(*)::int AS count FROM users");
+  return rows[0].count;
+}
+```
+`::int` turns the result into a normal number. Without it, `pg` returns `COUNT` as a **string** (topic 207).
+
+### Step 2: write `test/users.test.js`
+```js
+const request = require("supertest");
+const app = require("../src/app");
+const UserRepo = require("../src/repos/user-repo");
+
+describe("POST /users", () => {
+  it("creates a user", async () => {
+    const startCount = await UserRepo.count();
+
+    const res = await request(app)
+      .post("/users")
+      .send({ username: "testuser", bio: "hi" })
+      .expect(201);
+
+    const finishCount = await UserRepo.count();
+
+    expect(finishCount - startCount).toBe(1);
+    expect(res.body).toMatchObject({ username: "testuser", bio: "hi" });
+  });
+
+  it("rejects a duplicate username and saves nothing", async () => {
+    await UserRepo.insert("dupe", null);
+    const startCount = await UserRepo.count();
+
+    await request(app).post("/users").send({ username: "dupe" }).expect(409);
+
+    expect(await UserRepo.count()).toBe(startCount);
+  });
+});
+```
+
+### What each line checks
+| Line | Checks |
+|---|---|
+| `.expect(201)` | A **Supertest** assertion on the HTTP status |
+| `expect(a).toBe(b)` | A **Jest** assertion (strict equality) |
+| `toMatchObject({...})` | The body **contains** those fields. Extra fields like `id` are fine |
+| `finishCount - startCount` | Compares the **change**, so it works whatever rows already exist |
+
+### Matchers you'll use most
+| Matcher | Meaning |
+|---|---|
+| `toBe(1)` | Exactly equal (numbers, strings, booleans) |
+| `toEqual({...})` | Deep equality for objects and arrays |
+| `toMatchObject({...})` | An object contains these fields |
+| `toBeNull()` | The value is `null` |
+| `expect.any(Number)` | "Some number," for things like new ids |
+
+### What a failing assertion looks like
+If the route saved nothing, you'd see:
+```
+expect(received).toBe(expected)
+
+Expected: 1
+Received: 0
+```
+Read it as: "I expected a difference of 1, and I got 0."
+
+### Don't run it yet
+> ⚠️ **Warning:** **These tests insert real rows into whatever `DATABASE_URL` points at**, which is your **development** database right now. Wait for topic 219, which points them at a separate test database first.
+
+> ⚠️ **Warning:** **Always `await` inside an `async` test.** A forgotten `await` lets the test finish before the check runs, so it "passes" without testing anything.
+
+> ⚠️ **Warning:** Test the **failure path** as well as the happy path. The duplicate test proves the constraint and the `409` both work.
+
+> 🏆 **Golden Rule:** **Assert on the database, not only on the response.** Count before, act, count after.
