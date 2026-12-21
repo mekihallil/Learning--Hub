@@ -485,3 +485,69 @@ DATABASE_URL=postgres://USER:PASSWORD@localhost:5432/DATABASE_NAME
 > ⚠️ **Warning:** Both databases need the **same schema**. After adding a migration, run it on **both**.
 
 > 🏆 **Golden Rule:** **One database per purpose, one env file per database, one script per environment.**
+
+
+
+
+
+## 🎭 222. Assumptions Around Content
+
+**What it does:** Shows the **hidden assumptions** tests make about what is already in the table, and why they break.
+**Why it is used:** A test that passes alone and fails in a group costs hours. The cause is nearly always an assumption about the data.
+**When to use it:** Whenever you write a test that reads rows.
+
+**Analogy:** A recipe that says "use the eggs in the fridge," and assumes **someone didn't use them**.
+
+### A fragile test
+```js
+it("lists users", async () => {
+  await UserRepo.insert("alice", null);
+  const res = await request(app).get("/users").expect(200);
+
+  expect(res.body).toHaveLength(1);   // assumes the table was empty
+  expect(res.body[0].id).toBe(1);     // assumes ids start at 1
+});
+```
+It passes only if the table was empty and its ids were reset first.
+
+### The assumptions hiding inside
+| Assumption | Breaks when |
+|---|---|
+| The table is **empty** | Another test (or leftover data) wrote rows |
+| Ids **start at 1** | The counter wasn't reset (topic 26) |
+| Rows come back in a **certain order** | There's no `ORDER BY` (topic 59) |
+| A username is **unused** | Another test file inserted it too (`UNIQUE`) |
+| **Nobody else** is writing | Test files run at the same time (topic 223) |
+
+### What a break looks like
+```
+expect(received).toHaveLength(expected)
+
+Expected length: 1
+Received length: 3
+```
+
+### Four ways to fix it
+| Fix | Idea |
+|---|---|
+| **Reset before each test** | `TRUNCATE users RESTART IDENTITY` in `beforeEach` (topic 219) |
+| **Compare changes, not totals** | Count before and after (topic 218) |
+| **Look only for your own row** | Find it by the id you just got back |
+| **Isolate the data** | Give each test file its own tables (topics 224 to 228) |
+
+### A sturdier version
+```js
+it("lists a newly created user", async () => {
+  const alice = await UserRepo.insert("alice", null);
+  const res = await request(app).get("/users").expect(200);
+
+  expect(res.body.map((u) => u.id)).toContain(alice.id);
+});
+```
+It assumes nothing about the other rows. The cost is that you can no longer assert "exactly these users".
+
+> ⚠️ **Warning:** Resetting in `beforeEach` fixes the **order** problem inside one file. It **can't** stop a **different** file from writing at the same time.
+
+> ⚠️ **Warning:** Hard-coded ids (`id: 1`) are the most common hidden assumption. Use the id the API returned.
+
+> 🏆 **Golden Rule:** **A test should either create all the data it needs, or ignore the data it didn't create.**
