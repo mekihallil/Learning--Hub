@@ -691,3 +691,118 @@ In PostgreSQL a schema is **not** a separate database. One connection can reach 
 > ⚠️ **Warning:** Sequences and indexes are per schema too, so ids restart separately in each one.
 
 > 🏆 **Golden Rule:** **A schema is a folder of tables.** One schema per test worker keeps parallel tests apart.
+
+
+
+
+
+
+## 🛠️ 225. Creating and Accessing Schemas
+
+**What it does:** Shows the SQL to **create** schemas, put tables in them, **reach** them with qualified names, and **remove** them.
+**Why it is used:** Once you've seen two same-named tables coexist, the test strategy makes sense.
+**When to use it:** Practice in `psql` before the Jest setup.
+
+**Analogy:** Creating folders, saving the same file name in each, and opening each by its full path.
+
+Connect to your test database:
+```sql
+\c social_api_test
+```
+
+### Create two schemas, with a table in each
+```sql
+CREATE SCHEMA demo_a;
+CREATE SCHEMA demo_b;
+
+CREATE TABLE demo_a.users (id SERIAL PRIMARY KEY, username VARCHAR(30));
+CREATE TABLE demo_b.users (id SERIAL PRIMARY KEY, username VARCHAR(30));
+```
+**Output:**
+```
+CREATE SCHEMA
+CREATE SCHEMA
+CREATE TABLE
+CREATE TABLE
+```
+
+### Add different rows
+```sql
+INSERT INTO demo_a.users (username) VALUES ('alice');
+INSERT INTO demo_b.users (username) VALUES ('bob'), ('carol');
+
+SELECT 'a' AS schema, COUNT(*) FROM demo_a.users
+UNION ALL
+SELECT 'b', COUNT(*) FROM demo_b.users;
+```
+**Output:**
+```
+INSERT 0 1
+INSERT 0 2
+ schema | count
+--------+-------
+ a      |     1
+ b      |     2
+(2 rows)
+```
+Same table name, different data. The id counters are separate too:
+```sql
+SELECT id, username FROM demo_a.users;
+SELECT id, username FROM demo_b.users ORDER BY id;
+```
+**Output:**
+```
+ id | username
+----+----------
+  1 | alice
+(1 row)
+
+ id | username
+----+----------
+  1 | bob
+  2 | carol
+(2 rows)
+```
+
+### List what exists
+```sql
+SELECT schema_name
+FROM information_schema.schemata
+WHERE schema_name NOT LIKE 'pg\_%' AND schema_name <> 'information_schema'
+ORDER BY schema_name;
+```
+**Output:**
+```
+ schema_name
+-------------
+ demo_a
+ demo_b
+ public
+(3 rows)
+```
+In `psql`, `\dn` lists schemas, and `\dt demo_a.*` lists the tables in one.
+
+### Remove a schema
+```sql
+DROP SCHEMA demo_a;
+```
+**Output:**
+```
+ERROR:  cannot drop schema demo_a because other objects depend on it
+DETAIL:  table demo_a.users depends on schema demo_a
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+```
+`CASCADE` removes the schema **and everything in it**. We'll do that at the end of topic 226, so keep both schemas for now.
+
+### Naming rules
+| Rule | Detail |
+|---|---|
+| Lowercase, letters, digits, underscore | Start with a letter or underscore |
+| **Never start with `pg_`** | Reserved for the system |
+| Use a prefix like `test_` | Easy to find and clean up |
+
+> ⚠️ **Warning:** **`DROP SCHEMA ... CASCADE` deletes every table in it, with no confirmation.** Be sure of the name.
+
+> ⚠️ **Warning:** `public.users` and `demo_a.users` are unrelated. A `CREATE TABLE users` without a schema goes wherever the search path says (topic 226).
+
+> 🏆 **Golden Rule:** **`schema.table` is a table's full name.** The same short name can live in many schemas.
