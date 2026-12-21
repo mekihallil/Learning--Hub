@@ -1,0 +1,13 @@
+http://localhost:3005/users
+###
+http://localhost:3005/users/1
+
+
+###
+DELETE http://localhost:3005/users/5 HTTP/1.1
+content-type:application/json 
+
+# {
+#     "username":"Ummi",
+#     "bio":"i am UMMI"
+# }
