@@ -551,3 +551,89 @@ It assumes nothing about the other rows. The cost is that you can no longer asse
 > ⚠️ **Warning:** Hard-coded ids (`id: 1`) are the most common hidden assumption. Use the id the API returned.
 
 > 🏆 **Golden Rule:** **A test should either create all the data it needs, or ignore the data it didn't create.**
+
+
+
+
+
+
+
+## ⚡ 223. Issues with Parallel Tests
+
+**What it does:** Shows that **Jest runs test files at the same time** by default, and how two files sharing one database corrupt each other's data.
+**Why it is used:** `--runInBand` (topic 217) hid this. Removing it is faster, but it exposes the clash.
+**When to use it:** When tests pass one by one and fail together, or fail only sometimes (**flaky** tests).
+
+**Analogy:** Two cooks sharing **one cutting board**. Each is sure the board holds only their onions.
+
+### How Jest runs tests
+| Level | Order |
+|---|---|
+| Test **files** | In **parallel**, in separate worker processes |
+| `it` blocks **inside one file** | **One after another** |
+
+### Two files that share `users`
+`test/parallel-a.test.js`:
+```js
+const pool = require("../src/pool");
+const UserRepo = require("../src/repos/user-repo");
+
+beforeEach(() => pool.query("TRUNCATE users RESTART IDENTITY"));
+
+it("a: sees only its own user", async () => {
+  await UserRepo.insert("user_a", null);
+  await new Promise((resolve) => setTimeout(resolve, 200)); // gives the other file time to interfere
+  const names = (await UserRepo.find()).map((u) => u.username);
+  expect(names).toEqual(["user_a"]);
+});
+```
+`test/parallel-b.test.js` is identical, with `user_b`. (The `setTimeout` makes the clash easy to trigger. Real tests clash with no delay, just less often.)
+
+### Run them at the same time
+Force two workers, **without** `--runInBand`:
+```bash
+npx jest --maxWorkers=2
+```
+**Output (a typical failure; the details vary between runs):**
+```
+ FAIL  test/parallel-a.test.js
+  ✕ a: sees only its own user (208 ms)
+
+    expect(received).toEqual(expected)
+
+    - Expected  - 1
+    + Received  + 1
+
+      Array [
+    -   "user_a",
+    +   "user_b",
+      ]
+```
+**Run it a few times**: sometimes one file fails, sometimes both, sometimes neither. That's the signature of a **race condition**.
+
+### What went wrong
+```
+File A:  TRUNCATE ─ insert user_a ──────────── read ✕
+File B:                   TRUNCATE ─ insert user_b ─ read
+```
+B's `TRUNCATE` deleted A's row, so A read B's data.
+
+### Jest may hide it
+Jest runs **in band automatically** when it expects tests to be fast (a single file, or one CPU). Use `--maxWorkers=2` to **force** parallel runs when you're hunting a clash.
+
+### The options
+| Option | Trade-off |
+|---|---|
+| `--runInBand` | ✅ Safe and simple, but slow as tests grow |
+| One **database** per worker | ✅ Fully isolated. ❌ Creating databases is slow, and each needs its own migrations |
+| One **schema** per worker | ✅ Isolated and cheap (topics 224 to 228) |
+| Wrap each test in a **transaction** and roll back | ✅ Fast. ❌ Doesn't work if the code under test opens its own transactions, or uses several connections |
+
+### Remove the demo files
+Delete `test/parallel-a.test.js` and `test/parallel-b.test.js`, or keep them to **prove** the fix in topic 228.
+
+> ⚠️ **Warning:** **A flaky test is a bug.** Don't re-run until it passes. Find the shared state.
+
+> ⚠️ **Warning:** The clash isn't only about `TRUNCATE`. Two files inserting the same `UNIQUE` username also fail.
+
+> 🏆 **Golden Rule:** **Parallel test files must not share mutable data.** Isolate them, or run them one at a time.
