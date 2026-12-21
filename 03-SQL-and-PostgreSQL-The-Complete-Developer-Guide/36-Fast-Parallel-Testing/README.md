@@ -1001,3 +1001,166 @@ It checks the **path**. The schema itself doesn't exist yet, and topic 228 creat
 > ⚠️ **Warning:** The pool's `connect` handler isn't awaited. It's safe because `pg` queues your queries after the `SET` on that connection, but add `.catch` so a failure isn't silent.
 
 > 🏆 **Golden Rule:** **Route at the connection, not in each query.** The repository's SQL stays exactly as it was.
+
+
+
+
+
+
+## 🎯 228. Strategy for Isolation
+
+**What it does:** Combines everything into **one working strategy**: each Jest worker gets its **own schema**, created and migrated once, so test files can finally run **in parallel**.
+**Why it is used:** You get speed (parallel files) and safety (no shared rows).
+**When to use it:** Once, as your project's standard test setup.
+
+**Analogy:** Every cook gets **their own cutting board**, set out once at the start of the shift.
+
+### The strategy
+| When | What happens | Where |
+|---|---|---|
+| **Once per run** | Drop leftover `test_*` schemas | `global-setup.js` |
+| **Once per worker** | Create the schema and run the migrations (if missing) | `beforeAll` in `setup-after-env.js` |
+| **Before each test** | `TRUNCATE users RESTART IDENTITY` | `beforeEach` in each test file |
+| **After each file** | Close the pool | `afterAll` in `setup-after-env.js` |
+
+### `test/helpers/load-test-env.js`
+```js
+require("dotenv").config({ path: ".env.test", override: true });
+
+const url = process.env.DATABASE_URL;
+if (!url) throw new Error("DATABASE_URL is missing. Create .env.test");
+
+const dbName = new URL(url).pathname.slice(1);
+if (!dbName.endsWith("_test")) {
+  throw new Error(`Refusing to run tests on "${dbName}". The name must end with _test.`);
+}
+```
+It holds the safety check from topic 219 in one place.
+
+### `test/global-setup.js`
+```js
+require("./helpers/load-test-env");
+const { Client } = require("pg");
+
+module.exports = async () => {
+  const client = new Client({ connectionString: process.env.DATABASE_URL });
+  await client.connect();
+
+  const { rows } = await client.query(
+    "SELECT schema_name FROM information_schema.schemata WHERE schema_name LIKE 'test\\_%'"
+  );
+  for (const { schema_name } of rows) {
+    await client.query(`DROP SCHEMA "${schema_name}" CASCADE`);
+  }
+  await client.end();
+};
+```
+
+### `test/setup-env.js`
+```js
+require("./helpers/load-test-env");
+process.env.DB_SCHEMA = `test_${process.env.JEST_WORKER_ID || 1}`;
+```
+
+### `test/setup-after-env.js`
+```js
+const { execSync } = require("child_process");
+const pool = require("../src/pool");
+
+const schema = process.env.DB_SCHEMA;
+
+beforeAll(async () => {
+  const { rows } = await pool.query(
+    "SELECT to_regclass($1) IS NOT NULL AS ready",
+    [`${schema}.users`]
+  );
+  if (!rows[0].ready) {
+    execSync(
+      `npx node-pg-migrate up --schema ${schema} --create-schema --no-lock`,
+      { stdio: "pipe" }
+    );
+  }
+}, 30000);
+
+afterAll(async () => {
+  await pool.end();
+});
+```
+| Piece | Why |
+|---|---|
+| `to_regclass(...)` | Returns `NULL` if the table doesn't exist, so the check never throws |
+| `--schema` and `--create-schema` | Run the migrations inside this worker's schema, creating it first |
+| `--no-lock` | The tool's lock is **database-wide**, so two workers migrating at once would block each other. Different schemas can't clash |
+| `30000` | A 30 second timeout, because Jest's default of 5 seconds can be too short for migrations |
+| The command runs with the `DATABASE_URL` that `.env.test` loaded | The migrations hit the **test** database |
+
+Check that your version of `node-pg-migrate` supports these flags with `npx node-pg-migrate --help`.
+
+### Configure Jest
+```json
+"scripts": {
+  "test": "jest"
+},
+"jest": {
+  "testEnvironment": "node",
+  "globalSetup": "./test/global-setup.js",
+  "setupFiles": ["./test/setup-env.js"],
+  "setupFilesAfterEnv": ["./test/setup-after-env.js"]
+}
+```
+**`--runInBand` is gone.** Keep the `beforeEach(TRUNCATE)` in each test file (topic 219).
+
+### Prove it works
+Add one more test to `test/schema.test.js`:
+```js
+it("really writes to its own schema", async () => {
+  const { rows } = await pool.query("SELECT current_schema() AS schema");
+  expect(rows[0].schema).toBe(`test_${process.env.JEST_WORKER_ID}`);
+});
+```
+Run everything, including the two clashing files from topic 223:
+```bash
+npx jest --maxWorkers=2
+```
+**Output (shape; timings will differ):**
+```
+ PASS  test/parallel-a.test.js
+ PASS  test/parallel-b.test.js
+ PASS  test/users.test.js
+ PASS  test/schema.test.js
+
+Test Suites: 4 passed, 4 total
+Tests:       7 passed, 7 total
+```
+Run it **several times**. The flaky failures are gone. Look at what is left in the database:
+```sql
+\c social_api_test
+SELECT schema_name FROM information_schema.schemata WHERE schema_name LIKE 'test\_%' ORDER BY schema_name;
+```
+**Output:**
+```
+ schema_name
+-------------
+ test_1
+ test_2
+(2 rows)
+```
+They stay until the next run's `global-setup.js` drops them.
+
+### Why this design
+| Choice | Reason |
+|---|---|
+| **Per worker**, not per file | Migrations run once per worker, not once per test file |
+| Reset **in `global-setup`** | Each run starts from the **current** migrations, with no stale tables |
+| `TRUNCATE` per test | Cheap, and gives every test a clean table |
+| Schema name from `JEST_WORKER_ID` | Predictable, and no random names to clean up |
+
+> ⚠️ **Warning:** Two test files in the **same** worker run one after another, so they safely share `test_N`. Only **different workers** run at once, and they have different schemas.
+
+> ⚠️ **Warning:** The first file in each worker pays the migration time (about a second). More workers means more schemas to build.
+
+> ⚠️ **Warning:** If a migration fails, `beforeAll` fails, so every test in that file is reported as failed. Read the **first** error.
+
+> ⚠️ **Warning:** The `_test` database name check protects you from running `DROP SCHEMA` on the wrong database. Don't remove it.
+
+> 🏆 **Golden Rule:** **Isolate by worker, reset by test, and clean by run.** Parallel files that never share rows never flake.
