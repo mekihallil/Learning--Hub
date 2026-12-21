@@ -806,3 +806,121 @@ HINT:  Use DROP ... CASCADE to drop the dependent objects too.
 > ⚠️ **Warning:** `public.users` and `demo_a.users` are unrelated. A `CREATE TABLE users` without a schema goes wherever the search path says (topic 226).
 
 > 🏆 **Golden Rule:** **`schema.table` is a table's full name.** The same short name can live in many schemas.
+
+
+
+
+
+
+## 🧭 226. Controlling Schema Access with Search Paths
+
+**What it does:** The **`search_path`** setting decides which schema a **bare** table name (`users`, with no schema) refers to.
+**Why it is used:** Your repository writes `SELECT * FROM users`. A search path lets the same SQL hit `test_1.users` in one worker and `test_2.users` in another, **without changing any query**.
+**When to use it:** Whenever the same code must run against different schemas.
+
+**Analogy:** A **list of folders to check, in order**. Asking for "report" opens the first folder that has a file by that name.
+
+### See the current path
+```sql
+SHOW search_path;
+```
+**Output:**
+```
+   search_path
+-----------------
+ "$user", public
+(1 row)
+```
+`"$user"` means "a schema named like the current role, if one exists." Otherwise Postgres uses `public`.
+
+### Change it for this session
+(This continues with the `demo_a` and `demo_b` schemas from topic 225.)
+```sql
+SET search_path TO demo_a;
+SELECT username FROM users;
+```
+**Output:**
+```
+SET
+ username
+----------
+ alice
+(1 row)
+```
+```sql
+SET search_path TO demo_b;
+SELECT username FROM users ORDER BY id;
+SELECT current_schema();
+```
+**Output:**
+```
+SET
+ username
+----------
+ bob
+ carol
+(2 rows)
+
+ current_schema
+----------------
+ demo_b
+(1 row)
+```
+The query text didn't change, but the table did.
+
+### Several schemas: the first match wins
+```sql
+SET search_path TO demo_a, public;
+```
+Postgres looks in `demo_a`, then `public`. A name found in both resolves to `demo_a`.
+
+### New tables go in the first schema
+```sql
+SET search_path TO demo_a, public;
+CREATE TABLE notes (id INT);
+
+SELECT schemaname, tablename FROM pg_tables WHERE tablename = 'notes';
+```
+**Output:**
+```
+CREATE TABLE
+ schemaname | tablename
+------------+-----------
+ demo_a     | notes
+(1 row)
+```
+
+### A qualified name ignores the path
+```sql
+SELECT username FROM demo_b.users ORDER BY id;
+```
+Always reaches `demo_b`, whatever the search path says.
+
+### How long a setting lasts
+| Command | Lasts |
+|---|---|
+| `SET search_path TO x;` | The rest of **this connection** |
+| `SET LOCAL search_path TO x;` | The current **transaction** |
+| `ALTER ROLE name SET search_path TO x;` | Every future connection for that role |
+| `ALTER DATABASE name SET search_path TO x;` | Every future connection to that database |
+| `RESET search_path;` | Back to the default |
+
+### Clean up
+```sql
+RESET search_path;
+DROP SCHEMA demo_a, demo_b CASCADE;
+```
+**Output:**
+```
+RESET
+DROP SCHEMA
+```
+(Psql also prints `NOTICE: drop cascades to ...` lines.)
+
+> ⚠️ **Warning:** **A connection pool means many connections.** `SET search_path` on one connection doesn't affect the others, so it must be applied to **every** connection (topic 227).
+
+> ⚠️ **Warning:** If the first schema doesn't exist, Postgres skips it silently and uses the next. A typo in a schema name can send queries to `public`.
+
+> ⚠️ **Warning:** Don't put untrusted schemas ahead of `public` in a real app's search path, because they could shadow your tables.
+
+> 🏆 **Golden Rule:** **The search path turns a table name into a table.** Change the path, not the SQL.
