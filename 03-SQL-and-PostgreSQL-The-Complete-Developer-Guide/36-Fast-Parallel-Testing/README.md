@@ -924,3 +924,80 @@ DROP SCHEMA
 > ⚠️ **Warning:** Don't put untrusted schemas ahead of `public` in a real app's search path, because they could shadow your tables.
 
 > 🏆 **Golden Rule:** **The search path turns a table name into a table.** Change the path, not the SQL.
+
+
+
+
+
+
+## 🚦 227. Routing Schema Access
+
+**What it does:** Makes the **app's connection pool** use the schema that a test chooses, by applying a search path to **every new connection**.
+**Why it is used:** The pool opens several connections, and they all need to see the same schema.
+**When to use it:** Between the SQL in topic 226 and the full test setup in topic 228.
+
+**Analogy:** Handing every worker a **map that opens at the right folder**.
+
+### Three ways to route a connection
+| Way | How | Verdict |
+|---|---|---|
+| **`connect` event** | The pool runs `SET search_path` on each new connection | ✅ Used here. Simple and certain |
+| Connection **`options`** | `options: "-c search_path=test_1"` in the pool config | ✅ Neat, but check your `pg` version's docs |
+| **Role per schema** | A role named like the schema, with `"$user"` first in the path | ⚠️ More setup (create roles, passwords, grants) |
+
+### Update `src/pool.js`
+```js
+const { Pool } = require("pg");
+
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+
+const schema = process.env.DB_SCHEMA;
+if (schema) {
+  if (!/^[a-z_][a-z0-9_]*$/.test(schema)) {
+    throw new Error(`Invalid schema name: ${schema}`);
+  }
+  pool.on("connect", (client) => {
+    client.query(`SET search_path TO ${schema}`).catch(console.error);
+  });
+}
+
+module.exports = pool;
+```
+| Piece | Why |
+|---|---|
+| `DB_SCHEMA` unset | Development and production use the default path, so nothing changes |
+| The regex | The schema name goes straight into SQL (it can't be a `$1` parameter), so **only safe names pass** |
+| `pool.on("connect", ...)` | Runs once for **each** connection the pool opens, before your own queries on it |
+
+### Choose the schema in the test setup
+In `test/setup-env.js`, after loading `.env.test`:
+```js
+process.env.DB_SCHEMA = `test_${process.env.JEST_WORKER_ID || 1}`;
+```
+`JEST_WORKER_ID` is `1`, `2`, `3`, ... one per worker process (and `1` with `--runInBand`).
+
+### Check that it works
+Add `test/schema.test.js`:
+```js
+const pool = require("../src/pool");
+
+it("uses this worker's search path", async () => {
+  const { rows } = await pool.query("SHOW search_path");
+  expect(rows[0].search_path).toBe(`test_${process.env.JEST_WORKER_ID}`);
+});
+```
+```bash
+npx jest test/schema.test.js
+```
+**Output (shape):**
+```
+ PASS  test/schema.test.js
+  ✓ uses this worker's search path (14 ms)
+```
+It checks the **path**. The schema itself doesn't exist yet, and topic 228 creates it.
+
+> ⚠️ **Warning:** **Never build SQL from user input**, as `SET search_path TO ${schema}` does. It's acceptable here only because the name is validated and comes from your own test setup.
+
+> ⚠️ **Warning:** The pool's `connect` handler isn't awaited. It's safe because `pg` queues your queries after the `SET` on that connection, but add `.catch` so a failure isn't silent.
+
+> 🏆 **Golden Rule:** **Route at the connection, not in each query.** The repository's SQL stays exactly as it was.
