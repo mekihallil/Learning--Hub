@@ -400,3 +400,88 @@ test/
 > ⚠️ **Warning:** Don't call `app.listen` in the code your tests import. Tests use Supertest, which doesn't need a port (topic 203).
 
 > 🏆 **Golden Rule:** **Whatever you open in a test, you close in a test.** `pool.end()` in `afterAll` lets Jest finish cleanly.
+
+
+
+
+
+
+## 🗄️ 221. Multi-DB Setup
+
+**What it does:** Sets up **one project with several databases**: one for development, one for tests, with a script and an env file for each.
+**Why it is used:** Tests delete data. They must never share a database with the data you're working with (topic 219).
+**When to use it:** Every project that has tests.
+
+**Analogy:** A **practice kitchen** and a **real kitchen**, with separate keys.
+
+### The databases
+| Database | Used by | Env file |
+|---|---|---|
+| `social_api` | `npm run dev` | `.env` |
+| `social_api_test` | `npm test` | `.env.test` |
+
+```sql
+SELECT datname FROM pg_database WHERE datname LIKE 'social_api%' ORDER BY datname;
+```
+**Output:**
+```
+     datname
+-----------------
+ social_api
+ social_api_test
+(2 rows)
+```
+Production runs on a **separate server** with its own credentials, not just another database name.
+
+### One script per environment
+```bash
+npm install --save-dev dotenv-cli
+```
+Add to `package.json`:
+```json
+"scripts": {
+  "migrate:dev": "dotenv -e .env -- node-pg-migrate",
+  "migrate:test": "dotenv -e .env.test -- node-pg-migrate"
+}
+```
+`dotenv -e FILE --` loads that file, then runs the command. It works on macOS, Linux, and Windows, with no `set` or `export` needed.
+```bash
+npm run migrate:test up
+```
+**Output (shape):**
+```
+> Migrating files:
+> - 1796870000000_add-users-table
+Migrations complete!
+```
+`npm` passes the extra word (`up`) to the end of the command.
+
+### Check which database you're on
+```sql
+SELECT current_database();
+```
+**Output (when connected through `.env.test`):**
+```
+ current_database
+------------------
+ social_api_test
+(1 row)
+```
+
+### Share the setup, not the secrets
+Commit `.env.example` (placeholders only), and keep the real files out of Git:
+```
+# .env.example
+DATABASE_URL=postgres://USER:PASSWORD@localhost:5432/DATABASE_NAME
+```
+```
+# .gitignore
+.env
+.env.test
+```
+
+> ⚠️ **Warning:** **A migration run without `dotenv -e` uses whatever `DATABASE_URL` your terminal holds.** Use the `migrate:dev` and `migrate:test` scripts so you can't mix them up.
+
+> ⚠️ **Warning:** Both databases need the **same schema**. After adding a migration, run it on **both**.
+
+> 🏆 **Golden Rule:** **One database per purpose, one env file per database, one script per environment.**
