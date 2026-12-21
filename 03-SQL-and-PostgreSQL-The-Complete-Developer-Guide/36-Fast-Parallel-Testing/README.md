@@ -637,3 +637,57 @@ Delete `test/parallel-a.test.js` and `test/parallel-b.test.js`, or keep them to 
 > ⚠️ **Warning:** The clash isn't only about `TRUNCATE`. Two files inserting the same `UNIQUE` username also fail.
 
 > 🏆 **Golden Rule:** **Parallel test files must not share mutable data.** Isolate them, or run them one at a time.
+
+
+
+
+
+
+## 🧱 224. Isolation with Schemas
+
+**What it does:** Introduces **schemas**: named **folders inside one database**, each holding its own copy of the tables. Give each test worker its own schema, and the workers can't touch each other's rows.
+**Why it is used:** It gives near-complete isolation without the cost of creating a whole database for every worker.
+**When to use it:** Parallel tests, or any time you want separate sets of identical tables in one database.
+
+**Analogy:** **Folders on a disk**. Two folders can each hold a file called `users`, and they don't conflict.
+
+### The picture
+```
+database: social_api_test
+├── schema public     users, pgmigrations
+├── schema test_1     users, pgmigrations   ← worker 1
+└── schema test_2     users, pgmigrations   ← worker 2
+```
+`test_1.users` and `test_2.users` are **different tables**, with separate rows, constraints, and id counters.
+
+### Schema, database, or transaction?
+| | Own **database** per worker | Own **schema** per worker | Test in a rolled-back **transaction** |
+|---|---|---|---|
+| Rows isolated | ✅ | ✅ | ✅ |
+| Cost to create | Slow | **Fast** | None |
+| Own id counters and constraints | ✅ | ✅ | Shared |
+| Works if your code opens its own transactions | ✅ | ✅ | ❌ |
+| Extra connections to the server | Separate pools | **One database** | One database |
+
+### Terms
+| Term | Meaning |
+|---|---|
+| **Schema** | A namespace for tables, views, and indexes inside one database |
+| `public` | The schema you've been using all along |
+| **Qualified name** | `schema.table`, such as `test_1.users` |
+
+In PostgreSQL a schema is **not** a separate database. One connection can reach every schema in its database. In MySQL, "schema" means "database," so the word differs between systems.
+
+### The plan for topics 225 to 228
+| Topic | Step |
+|---|---|
+| 225 | Create and use schemas in SQL |
+| 226 | Control which schema a bare table name means |
+| 227 | Make the app use a schema chosen by the test |
+| 228 | Put it all together |
+
+> ⚠️ **Warning:** Schemas isolate **tables**, not the **server**. Settings, roles, and extensions are shared by the whole database.
+
+> ⚠️ **Warning:** Sequences and indexes are per schema too, so ids restart separately in each one.
+
+> 🏆 **Golden Rule:** **A schema is a folder of tables.** One schema per test worker keeps parallel tests apart.
