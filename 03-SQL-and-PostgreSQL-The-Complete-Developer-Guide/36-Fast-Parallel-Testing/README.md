@@ -1164,3 +1164,101 @@ They stay until the next run's `global-setup.js` drops them.
 > ⚠️ **Warning:** The `_test` database name check protects you from running `DROP SCHEMA` on the wrong database. Don't remove it.
 
 > 🏆 **Golden Rule:** **Isolate by worker, reset by test, and clean by run.** Parallel files that never share rows never flake.
+
+
+
+
+## 🏗️ 229. Programmatic Schema Creation
+
+**What it does:** A `Context` class that, **in code**, creates a **role** and a **schema** with a random name, runs the **migrations** inside it, and points the app at it.
+**Why it is used:** Each test file gets its own private copy of the tables, with no shell commands and no shared rows.
+**When to use it:** Once, as your project's standard test setup.
+
+**Analogy:** A **hotel check-in**: each guest (test file) gets a new room (schema) and a key (role) that only opens that room.
+
+### Install
+```bash
+npm install --save-dev pg-format
+```
+
+### `src/pool.js`: create the pool lazily
+The pool must be built **after** the test chooses its connection, so create it on first use:
+```js
+const { Pool } = require("pg");
+
+let pool;
+const get = () => (pool ??= new Pool({ connectionString: process.env.DATABASE_URL }));
+
+module.exports = {
+  query: (...args) => get().query(...args),
+  end: async () => {
+    if (pool) await pool.end();
+    pool = undefined;
+  },
+};
+```
+The repositories still call `pool.query(...)`, so nothing else changes. **Remove** the `DB_SCHEMA` hook from topic 227.
+
+### `test/helpers/load-test-env.js`: add one line
+```js
+process.env.ADMIN_DATABASE_URL = process.env.DATABASE_URL;   // add after the _test name check
+```
+This keeps the admin connection safe, because `DATABASE_URL` will be replaced by the role's URL.
+
+### `test/helpers/context.js`
+```js
+const crypto = require("crypto");
+const path = require("path");
+const { Client } = require("pg");
+const format = require("pg-format");
+const { runner } = require("node-pg-migrate");
+
+class Context {
+  static async build() {
+    const role = "jest_" + crypto.randomBytes(4).toString("hex");
+    const password = crypto.randomBytes(8).toString("hex");
+    const adminUrl = process.env.ADMIN_DATABASE_URL;
+
+    const admin = new Client({ connectionString: adminUrl });
+    await admin.connect();
+    await admin.query(format("CREATE ROLE %I WITH LOGIN PASSWORD %L", role, password));
+    await admin.query(format("CREATE SCHEMA %I AUTHORIZATION %I", role, role));
+    await admin.end();
+
+    const roleUrl = new URL(adminUrl);
+    roleUrl.username = role;
+    roleUrl.password = password;
+
+    await runner({
+      databaseUrl: roleUrl.toString(),
+      dir: path.join(__dirname, "..", "..", "migrations"),
+      direction: "up",
+      schema: role,
+      noLock: true,
+      log: () => {},
+    });
+
+    process.env.DATABASE_URL = roleUrl.toString();
+    return new Context(role);
+  }
+
+  constructor(role) {
+    this.role = role;
+  }
+}
+
+module.exports = Context;
+```
+| Piece | Why |
+|---|---|
+| Role **and** schema share a name | The default `search_path` is `"$user", public`, so the role **automatically** sees its own schema first (topic 226). No `SET search_path` needed |
+| `AUTHORIZATION %I` | Makes the role the schema's **owner**, so it can create tables there |
+| `runner({...})` | Runs the migrations from code, **as the new role**, inside its schema |
+| `noLock: true` | The tool's lock is **database-wide**, and different schemas can't clash (topic 228) |
+| `process.env.DATABASE_URL = ...` | The lazy pool connects **as the role** on its first query |
+
+> ⚠️ **Warning:** Roles are **cluster-wide**, not per database. Pick a distinctive prefix (`jest_`) so you never touch a real role.
+
+> ⚠️ **Warning:** The admin connection needs `CREATEROLE` (a superuser like `postgres` has it).
+
+> 🏆 **Golden Rule:** **One role plus one same-named schema equals a private database-like space**, created in a few lines of code.
