@@ -1444,3 +1444,113 @@ The old `beforeEach(TRUNCATE)` and `afterAll(pool.end)` lines are gone. The help
 > ⚠️ **Warning:** When you add tables, update `reset()`. A table that isn't truncated carries rows between tests.
 
 > 🏆 **Golden Rule:** **Put shared setup in one helper, and keep each test file about the behavior it checks.**
+
+
+
+
+
+
+
+
+
+
+
+
+## 🧹 232. Cleaning up Schemas and Roles
+
+**What it does:** Implements `Context.close()` (drop the schema and the role after the tests), and adds a **sweeper** that removes **leftovers from crashed runs**.
+**Why it is used:** Each run creates a role and a schema per file. Without cleanup, your test database fills up with debris.
+**When to use it:** From the first run.
+
+**Analogy:** A **hotel housekeeping round**: empty every room after checkout, and once a day, sweep any room a guest left without checking out.
+
+### `Context.close()`
+Add `format` and `Client` imports (already in `context.js`), then:
+```js
+async close() {
+  await pool.end();                                        // 1. stop using the role
+
+  const admin = new Client({ connectionString: process.env.ADMIN_DATABASE_URL });
+  await admin.connect();
+  await admin.query(format("DROP SCHEMA %I CASCADE", this.role));   // 2. tables first
+  await admin.query(format("DROP ROLE %I", this.role));             // 3. then the role
+  await admin.end();
+}
+```
+| Order | Why |
+|---|---|
+| Close the pool first | No open sessions as the role |
+| Drop the **schema** before the **role** | A role can't be dropped while it still **owns** objects |
+| `CASCADE` | Removes the tables inside the schema |
+
+### The sweeper: `test/global-setup.js`
+A crash or `Ctrl + C` skips `afterAll`, so clear old debris **before every run**:
+```js
+require("./helpers/load-test-env");
+const { Client } = require("pg");
+const format = require("pg-format");
+
+module.exports = async () => {
+  const admin = new Client({ connectionString: process.env.ADMIN_DATABASE_URL });
+  await admin.connect();
+
+  const schemas = await admin.query("SELECT nspname FROM pg_namespace WHERE nspname LIKE 'jest\\_%'");
+  for (const { nspname } of schemas.rows) {
+    await admin.query(format("DROP SCHEMA %I CASCADE", nspname));
+  }
+
+  const roles = await admin.query("SELECT rolname FROM pg_roles WHERE rolname LIKE 'jest\\_%'");
+  for (const { rolname } of roles.rows) {
+    await admin.query(format("DROP ROLE %I", rolname));
+  }
+
+  await admin.end();
+};
+```
+`\\_` stops `_` from acting as a wildcard (topic 11), so only names that **start with `jest_`** match.
+
+### Remove the old topic 228 pieces
+```sql
+DROP SCHEMA IF EXISTS test_1, test_2 CASCADE;
+```
+**Output:**
+```
+DROP SCHEMA
+```
+Also **delete** `test/setup-after-env.js` and `test/schema.test.js`, and set the Jest config to:
+```json
+"jest": {
+  "testEnvironment": "node",
+  "globalSetup": "./test/global-setup.js",
+  "setupFiles": ["./test/setup-env.js"]
+}
+```
+`setup-env.js` now only needs `require("./helpers/load-test-env");` (the `DB_SCHEMA` line is gone).
+
+### Check for leftovers
+```sql
+SELECT
+  (SELECT COUNT(*) FROM pg_namespace WHERE nspname LIKE 'jest\_%') AS schemas,
+  (SELECT COUNT(*) FROM pg_roles WHERE rolname LIKE 'jest\_%') AS roles;
+```
+**Output (after a clean run):**
+```
+ schemas | roles
+---------+-------
+       0 |     0
+(1 row)
+```
+To list stragglers by hand, `\dn jest_*` shows schemas, and `\du jest_*` shows roles.
+
+### Common errors
+| Message | Cause |
+|---|---|
+| `role "jest_..." cannot be dropped because some objects depend on it` | You dropped the role before its schema |
+| `schema "jest_..." does not exist` | A crashed run already cleaned it |
+| `permission denied to create role` | The admin user lacks `CREATEROLE` |
+
+> ⚠️ **Warning:** **The sweeper drops every `jest_%` role and schema.** Keep that prefix reserved for tests, and run tests only on a database whose name ends in `_test`.
+
+> ⚠️ **Warning:** Running two `npm test` commands at once means the **second sweeper deletes the first run's schemas**. Run one at a time.
+
+> 🏆 **Golden Rule:** **Clean up after each file, and sweep before each run.** Cleanup handles success, and the sweeper handles crashes.
