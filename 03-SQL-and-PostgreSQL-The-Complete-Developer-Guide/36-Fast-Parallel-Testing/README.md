@@ -1262,3 +1262,81 @@ module.exports = Context;
 > ⚠️ **Warning:** The admin connection needs `CREATEROLE` (a superuser like `postgres` has it).
 
 > 🏆 **Golden Rule:** **One role plus one same-named schema equals a private database-like space**, created in a few lines of code.
+
+
+
+
+
+## 🛡️ 230. Escaping Identifiers
+
+**What it does:** Shows how to put a **name** (a role, a schema, a table) into SQL **safely**, with `pg-format`'s `%I` (identifier) and `%L` (literal).
+**Why it is used:** Names **can't be passed as parameters** (`$1`), so the only other option, gluing strings, is an **SQL injection** hole.
+**When to use it:** Any time a name or a value from outside is placed into a statement that can't take parameters (`CREATE ROLE`, `CREATE SCHEMA`, `DROP ...`).
+
+**Analogy:** **Putting a stranger's name in quotes** on the form, so "John; delete everything" is read as one odd name, not as an instruction.
+
+### Parameters can't hold names
+```js
+await client.query("CREATE SCHEMA $1", ["demo"]);
+```
+**Output:**
+```
+error: syntax error at or near "$1"
+```
+`$1` works for **values** in `SELECT`, `INSERT`, `UPDATE`, and `DELETE`. It never works for names, and not for `CREATE`, `DROP`, or `SET` either.
+
+### The dangerous way: string gluing
+```js
+const name = "x; DROP TABLE users; --";
+console.log(`CREATE SCHEMA ${name}`);
+```
+**Output:**
+```
+CREATE SCHEMA x; DROP TABLE users; --
+```
+Two statements. The second one **deletes a table**.
+
+### The safe way: `pg-format`
+| Placeholder | Means | Example result |
+|---|---|---|
+| `%I` | **Identifier**: quotes it when needed | `jest_ab12cd34`, or `"My Table"` |
+| `%L` | **Literal** value: single quotes, escaped | `'O''Reilly'` |
+| `%s` | A plain string, **unescaped** | Never use it for user input |
+
+```bash
+node -e "const f=require('pg-format'); console.log(f('CREATE ROLE %I WITH LOGIN PASSWORD %L', 'jest_ab12cd34', 'secret')); console.log(f('CREATE SCHEMA %I', 'x; DROP TABLE users; --')); console.log(f('%L', \"O'Reilly\"))"
+```
+**Output:**
+```
+CREATE ROLE jest_ab12cd34 WITH LOGIN PASSWORD 'secret'
+CREATE SCHEMA "x; DROP TABLE users; --"
+'O''Reilly'
+```
+The hostile name became **one quoted identifier**. At worst you get an odd schema name, never a second statement.
+
+### The same tools exist inside PostgreSQL
+```sql
+SELECT quote_ident('users') AS plain, quote_ident('My Table') AS spaced,
+       quote_ident('Users') AS capital, quote_ident('select') AS keyword,
+       quote_literal('O''Reilly') AS literal;
+```
+**Output:**
+```
+ plain |  spaced    | capital | keyword |  literal
+-------+------------+---------+---------+------------
+ users | "My Table" | "Users" | "select" | 'O''Reilly'
+(1 row)
+```
+Uppercase letters, spaces, and reserved words all force quotes (topic 4). `format('CREATE SCHEMA %I', name)` does the same in SQL.
+
+### Apply it
+| Where | Use |
+|---|---|
+| `CREATE ROLE`, `CREATE SCHEMA`, `DROP SCHEMA`, `DROP ROLE` | `format(...)` with `%I` and `%L` |
+| `WHERE id = $1` and other values | **Parameters**, as always |
+
+> ⚠️ **Warning:** `%s` and template strings do **no** escaping. Use `%I` or `%L`.
+
+> ⚠️ **Warning:** Our role names are random hex, so they're safe anyway. Escape **regardless**, because the habit protects the code that copies this pattern later.
+
+> 🏆 **Golden Rule:** **Values go in parameters. Names go through `%I`.** Never glue either one into a string.
