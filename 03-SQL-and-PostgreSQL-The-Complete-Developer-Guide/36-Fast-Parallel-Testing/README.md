@@ -1340,3 +1340,107 @@ Uppercase letters, spaces, and reserved words all force quotes (topic 4). `forma
 > ⚠️ **Warning:** Our role names are random hex, so they're safe anyway. Escape **regardless**, because the habit protects the code that copies this pattern later.
 
 > 🏆 **Golden Rule:** **Values go in parameters. Names go through `%I`.** Never glue either one into a string.
+
+
+
+
+
+
+## 🧰 231. Test Helpers
+
+**What it does:** Wraps the `Context` into one **helper** (`useTestContext`) that registers the setup and teardown hooks, so each test file needs **one line**.
+**Why it is used:** Without it, every file repeats the same `beforeAll`, `beforeEach`, and `afterAll` code, and one file will forget something.
+**When to use it:** As soon as two test files need the same setup.
+
+**Analogy:** A **template** for a recipe card. Every card starts with the same steps, and you only write what's different.
+
+### Add two methods to `Context`
+```js
+const pool = require("../../src/pool");
+
+// inside class Context:
+async reset() {
+  await pool.query("TRUNCATE users RESTART IDENTITY");
+}
+
+async close() {
+  // written in topic 232
+}
+```
+(Put the `require` at the top of `context.js`.)
+
+### `test/helpers/use-test-context.js`
+```js
+const Context = require("./context");
+
+module.exports = function useTestContext() {
+  let ctx;
+
+  beforeAll(async () => {
+    ctx = await Context.build();
+  }, 30000);
+
+  beforeEach(async () => {
+    await ctx.reset();
+  });
+
+  afterAll(async () => {
+    await ctx.close();
+  });
+
+  return () => ctx;
+};
+```
+| Hook | Does |
+|---|---|
+| `beforeAll` | Builds the role and schema and migrates (**once per file**) |
+| `beforeEach` | Empties the table (**before every test**) |
+| `afterAll` | Cleans up (topic 232) |
+| `30000` | A 30 second limit, because migrations can take over Jest's default 5 |
+
+Calling `useTestContext()` at the **top level** of a test file registers the hooks for that file.
+
+### A test file, now very short
+`test/users.test.js`:
+```js
+const request = require("supertest");
+const app = require("../src/app");
+const UserRepo = require("../src/repos/user-repo");
+const useTestContext = require("./helpers/use-test-context");
+
+useTestContext();
+
+describe("POST /users", () => {
+  it("creates a user", async () => {
+    const start = await UserRepo.count();
+
+    const res = await request(app).post("/users").send({ username: "testuser", bio: "hi" }).expect(201);
+
+    expect((await UserRepo.count()) - start).toBe(1);
+    expect(res.body).toMatchObject({ username: "testuser", bio: "hi" });
+  });
+
+  it("rejects a duplicate username and saves nothing", async () => {
+    await UserRepo.insert("dupe", null);
+    const start = await UserRepo.count();
+
+    await request(app).post("/users").send({ username: "dupe" }).expect(409);
+
+    expect(await UserRepo.count()).toBe(start);
+  });
+});
+```
+The old `beforeEach(TRUNCATE)` and `afterAll(pool.end)` lines are gone. The helper does them.
+
+### Other helpers worth having
+| Helper | Idea |
+|---|---|
+| `createUser(name)` | Insert a user and return it, so tests don't repeat setup |
+| `ctx.role` | The schema name, for debugging |
+| `resetAll()` | `TRUNCATE` several tables as the schema grows |
+
+> ⚠️ **Warning:** `useTestContext()` must be called at the **top level** of the file, not inside `it` or `describe` blocks that run later.
+
+> ⚠️ **Warning:** When you add tables, update `reset()`. A table that isn't truncated carries rows between tests.
+
+> 🏆 **Golden Rule:** **Put shared setup in one helper, and keep each test file about the behavior it checks.**
