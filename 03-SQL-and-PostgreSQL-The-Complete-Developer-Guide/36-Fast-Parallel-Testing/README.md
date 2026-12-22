@@ -1554,3 +1554,123 @@ To list stragglers by hand, `\dn jest_*` shows schemas, and `\du jest_*` shows r
 > ⚠️ **Warning:** Running two `npm test` commands at once means the **second sweeper deletes the first run's schemas**. Run one at a time.
 
 > 🏆 **Golden Rule:** **Clean up after each file, and sweep before each run.** Cleanup handles success, and the sweeper handles crashes.
+
+
+
+
+
+
+
+
+
+
+
+## 🏁 233. Finally... Parallel Tests! (Final Lecture)
+
+**What it does:** Runs the whole suite **in parallel**, proves that the files can't interfere with each other, and sums up the testing section.
+**Why it is used:** This is the payoff: fast tests that **don't flake**.
+**When to use it:** Every time you run `npm test`.
+
+**Analogy:** A restaurant where **every cook has their own station**. Cooking at once is fast, and nobody grabs anyone else's onions.
+
+### Update the demo files from topic 223
+`test/parallel-a.test.js` (and `parallel-b.test.js`, with `user_b`):
+```js
+const UserRepo = require("../src/repos/user-repo");
+const useTestContext = require("./helpers/use-test-context");
+
+useTestContext();
+
+it("a: sees only its own user", async () => {
+  await UserRepo.insert("user_a", null);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const names = (await UserRepo.find()).map((u) => u.username);
+  expect(names).toEqual(["user_a"]);
+});
+```
+They used to fail together. Now each gets its own schema.
+
+### Add one test that proves the isolation
+`test/context.test.js`:
+```js
+const pool = require("../src/pool");
+const useTestContext = require("./helpers/use-test-context");
+
+useTestContext();
+
+it("runs as a private role in its own schema", async () => {
+  const { rows } = await pool.query("SELECT current_user AS who, current_schema() AS schema");
+  expect(rows[0].who).toBe(rows[0].schema);
+  expect(rows[0].who).toMatch(/^jest_/);
+});
+```
+
+### Run it in parallel
+```bash
+npx jest --maxWorkers=4
+```
+**Output (shape; timings will differ):**
+```
+ PASS  test/parallel-a.test.js
+ PASS  test/parallel-b.test.js
+ PASS  test/context.test.js
+ PASS  test/users.test.js
+
+Test Suites: 4 passed, 4 total
+Tests:       5 passed, 5 total
+Time:        2.1 s
+```
+Run it **ten times**. It passes every time. Then check for debris (topic 232): `0` schemas and `0` roles.
+
+### The testing section in one table
+| Topic | Problem | Solution |
+|---|---|---|
+| 217 | Why test? | Arrange, act, assert, with Jest and Supertest |
+| 218 | Does it really save? | Assert on the **database** (counts), not only the reply |
+| 219 | Tests deleting real data | A separate `_test` database with a name check |
+| 220 | Jest never exits | `pool.end()` after tests |
+| 221 | Mixing environments | One database and env file per purpose |
+| 222 | Hidden assumptions | Create what you need, or ignore the rest |
+| 223 | Parallel files clash | Don't share mutable data |
+| 224 to 227 | How to isolate | Schemas, search paths, and routing |
+| 229 | One private space per file | A random **role plus schema**, migrated in code |
+| 230 | Names in SQL | `pg-format` `%I` and `%L` |
+| 231 | Repeated setup | A `useTestContext()` helper |
+| 232 | Debris | `close()` plus a sweeper |
+| **233** | **Slow, flaky runs** | **Parallel files, private schemas** |
+
+### The finished layout
+```
+test/
+├── global-setup.js            ← sweeps leftover jest_* schemas and roles
+├── setup-env.js               ← loads .env.test (with the _test safety check)
+├── helpers/
+│   ├── load-test-env.js
+│   ├── context.js             ← build, reset, close
+│   └── use-test-context.js    ← one line per test file
+├── context.test.js
+├── parallel-a.test.js
+├── parallel-b.test.js
+└── users.test.js
+```
+
+### Costs and options
+| Cost | Detail | Option |
+|---|---|---|
+| Migrations run **once per file** | About a second each, which adds up with many files | Share one schema **per worker** (topic 228), with `TRUNCATE` between tests |
+| Roles are cluster-wide | They appear in `\du` while a run is active | Keep the `jest_` prefix |
+| A new migration needs nothing extra | The runner reads the `migrations/` folder every time | None |
+
+### Habits to keep
+| Habit | Why |
+|---|---|
+| `npm test` before every commit | Catch breakage early |
+| Run tests in CI against a throwaway database | Same safety as locally |
+| Test the **failure** paths too | The constraints are part of the behavior (topic 218) |
+| A flaky test is a bug | Find the shared state, never re-run until it passes |
+
+> ⚠️ **Warning:** `--maxWorkers` higher than your CPU count doesn't help, and every worker needs database connections. Check `max_connections` on a busy server.
+
+> ⚠️ **Warning:** Never point `ADMIN_DATABASE_URL` at a real database. The `_test` name check is your seatbelt.
+
+> 🏆 **Golden Rule:** **Give every test file its own private world, and tests can run side by side.** Fast, repeatable, and trustworthy.
