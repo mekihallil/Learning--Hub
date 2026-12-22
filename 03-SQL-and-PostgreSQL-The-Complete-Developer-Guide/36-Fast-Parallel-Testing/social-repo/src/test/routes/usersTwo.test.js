@@ -1,21 +1,17 @@
 import request from "supertest";
 import buildApp from "../../app";
 import UserRepo from "../../repos/userRepo";
-import pool from "../../pool";
+import Context from "../context";
 
-beforeAll(() => {
-  return pool.connect({
-    host: "localhost",
-    port: 5433,
-    database: "socialnetwork-test",
-    user: "postgres",
-    password: "susa",
-  });
+let context;
+beforeAll(async () => {
+  context = await Context.build();
 });
 
 afterAll(() => {
-  return pool.close();
+  return context.close();
 });
+
 it("create a user", async () => {
   const staringCount = await UserRepo.count();
 
