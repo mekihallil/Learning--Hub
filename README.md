@@ -87,7 +87,7 @@ current one — not just recognize the syntax.
 organizations, permissions, and real team workflows)
 
 ```
-Progress: [███████████████░░░░░░░░░] 12 / 21 topics completed (57%)
+Progress: [█████████████████░░░░░░░] 14 / 21 topics completed (57%)
 ```
 
 | Stage | Status |
@@ -119,15 +119,15 @@ Progress: [███████████████░░░░░░░░
 ### 🗄️ Databases
 - [x] MongoDB
 - [x] Mongoose
-- [ ] PostgreSQL(in progress)
-- [ ] Prisma
+- [x] PostgreSQL
+- [ ] Prisma(in progress)
 
 ### 🔧 Version Control & Collaboration
 - [x] Git 
 - [x] GitHub Mastery 
 
 ### 🏗️ Full-Stack Frameworks
-- [x] Next.j
+- [x] Next.jS
 - [ ] NestJS
 
 ### 🚀 DevOps & Deployment
@@ -150,8 +150,8 @@ learning-journey/
 │
 ├── 01-git-github/          
 ├── 02-nextjs/              
-├── 03-postgresql/     👈 current focus
-├── 04-prisma/
+├── 03-postgresql/     
+├── 04-prisma/        👈 current focus
 ├── 05-nestjs/
 ├── 06-docker/
 ├── 07-deployment/
@@ -190,7 +190,7 @@ in-progress code, comments to self, and iterative improvement.
 `Node.js` `Express.js` `NestJS (upcoming)`
 
 ### Database
-`MongoDB` `Mongoose` `PostgreSQL (upcoming)` `Prisma (upcoming)`
+`MongoDB` `Mongoose` `PostgreSQL` `Prisma (upcoming)`
 
 ### DevOps
 `Docker (upcoming)` `CI/CD (upcoming)` `AWS (upcoming)`
@@ -251,8 +251,8 @@ A few principles guide how I approach this journey:
 | 11 | Git | Tools | ✅ Completed |
 | 12 | GitHub Mastery | Tools | ✅ Completed |
 | 13 | Next.js | Framework | ✅ Completed |
-| 14 | PostgreSQL | Database | 🔄 In Progress |
-| 15 | Prisma | Database | ⏳ Planned |
+| 14 | PostgreSQL | Database | ✅ Completed |
+| 15 | Prisma | Database | 🔄 In Progress|
 | 16 | NestJS | Framework | ⏳ Planned |
 | 17 | Docker | DevOps | ⏳ Planned |
 | 18 | Deployment | DevOps | ⏳ Planned |
