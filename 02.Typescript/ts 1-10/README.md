@@ -127,3 +127,109 @@ Hello, TypeScript!
 > ⚠️ **Warning:** Running code is **not** the same as checking it. Always keep a `tsc --noEmit` step in your workflow and in CI.
 
 > 🏆 **Golden Rule:** **TypeScript checks the code, then JavaScript runs it.** Types exist only while you write.
+
+
+
+
+
+
+## 🔤 2. Primitive Types
+
+### String
+```ts
+let name: string = "Sam";
+let greeting: string = `Hi, ${name}`;
+```
+Use lowercase `string`, never `String` (that's the wrapper object).
+
+### Number
+```ts
+let price: number = 19.99;
+let hex: number = 0xff;
+let big: number = Infinity; // NaN and Infinity are numbers too
+```
+There's **one** `number` type for integers and decimals.
+
+### Boolean
+```ts
+let done: boolean = false;
+```
+
+### Null
+```ts
+let value: string | null = null;
+value = "hello";
+let bad: string = null; // Error: Type 'null' is not assignable to type 'string'.
+```
+That error appears with `strictNullChecks` (included in `strict`).
+
+### Undefined
+```ts
+let x: number | undefined;     // starts as undefined
+function find(id: number): string | undefined { return undefined; }
+const len = find(1)?.length;   // optional chaining
+const safe = find(1) ?? "none"; // nullish default
+```
+
+### BigInt
+```ts
+const big: bigint = 9007199254740993n;
+```
+Needs `target` ES2020 or newer. Don't mix with `number`: `big + 1` is an error, use `big + 1n`.
+
+### Symbol
+```ts
+const id: symbol = Symbol("id");
+const key: unique symbol = Symbol("key"); // only on const declarations
+```
+Every `Symbol()` is unique, which makes it handy for hidden property keys.
+
+### Any
+```ts
+let x: any = 1;
+x.foo.bar();   // No compile error, crashes at run time
+```
+`any` **turns type checking off**. Avoid it.
+
+### Unknown
+```ts
+let v: unknown = "hi";
+v.toUpperCase();                      // Error: 'v' is of type 'unknown'.
+if (typeof v === "string") v.toUpperCase(); // OK after narrowing
+```
+`unknown` is the **safe** `any`: you can hold anything, but must **check before using**.
+
+### Never
+```ts
+function fail(msg: string): never { throw new Error(msg); }
+
+type Shape = "circle" | "square";
+function area(s: Shape) {
+  switch (s) {
+    case "circle": return 1;
+    case "square": return 2;
+    default: { const check: never = s; return check; } // errors if a case is missed
+  }
+}
+```
+`never` means "can't happen": a function that never returns, or an impossible value.
+
+### Void
+```ts
+function log(msg: string): void { console.log(msg); }
+```
+`void` means "returns nothing useful."
+
+### Comparing the odd ones
+| Type | Holds | Using it | Typical use |
+|---|---|---|---|
+| `any` | Anything | **No checks** | Avoid |
+| `unknown` | Anything | Must narrow first | Untrusted input (JSON, API data) |
+| `never` | **Nothing** | Can't have a value | Impossible branches, `throw` |
+| `void` | `undefined` | Function with no result | Callbacks, `console.log` wrappers |
+
+> ⚠️ **Warning:** `any` spreads. One `any` can make everything it touches unchecked. Prefer `unknown`.
+
+> ⚠️ **Warning:** `typeof null` is `"object"` in JavaScript. Check `value === null` explicitly.
+
+> 🏆 **Golden Rule:** **Use `unknown` instead of `any`, and `never` to prove you handled every case.**
