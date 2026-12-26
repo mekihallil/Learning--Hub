@@ -384,3 +384,107 @@ A **subtype can go anywhere its supertype is expected**, never the other way. (`
 > ⚠️ **Warning:** `let` widens literals. Use `const` or `as const` when you need the exact value.
 
 > 🏆 **Golden Rule:** **Let inference do the easy work, narrow unions with checks, and use assertions only when you truly know more than the compiler.**
+
+
+
+
+
+
+## 🧱 4. Objects in TypeScript
+
+### Object Types
+```ts
+let user: { name: string; age: number } = { name: "Sam", age: 30 };
+```
+An object type lists the **property names and their types**.
+
+### Object Type Annotations
+```ts
+function greet(user: { name: string; age: number }): string {
+  return `Hi ${user.name}`;
+}
+greet({ name: "Sam", age: 30 });
+greet({ name: "Sam" }); // Error: Argument of type '{ name: string; }' is not assignable to parameter of type '{ name: string; age: number; }'.
+```
+
+### Optional Properties
+```ts
+type User = { name: string; email?: string };
+const u: User = { name: "Sam" };
+u.email?.toLowerCase();   // email is string | undefined
+```
+
+### Readonly Properties
+```ts
+type Config = { readonly id: number; name: string };
+const c: Config = { id: 1, name: "a" };
+c.id = 2; // Error: Cannot assign to 'id' because it is a read-only property.
+```
+`readonly` is checked **only at compile time**.
+
+### Nested Objects
+```ts
+type Order = {
+  id: number;
+  customer: { name: string; address: { city: string; zip?: string } };
+};
+const o: Order = { id: 1, customer: { name: "Sam", address: { city: "Addis" } } };
+const zip = o.customer.address.zip ?? "n/a";
+```
+
+### Index Signatures
+For objects with **unknown key names**:
+```ts
+const scores: { [name: string]: number } = { sam: 90 };
+scores.priya = 85;
+const s = scores.nobody; // typed number, but really undefined at run time
+```
+Shorter: `Record<string, number>`. Turn on `noUncheckedIndexedAccess` to make `scores.nobody` type `number | undefined`.
+
+### Type Aliases with Objects
+```ts
+type User = { id: number; name: string };
+type Admin = User & { permissions: string[] };
+```
+
+### Interfaces with Objects
+```ts
+interface User { id: number; name: string; }
+interface Admin extends User { permissions: string[]; }
+```
+| | `interface` | `type` |
+|---|---|---|
+| Describe an object | ✅ | ✅ |
+| Extend | `extends` | `&` |
+| **Merge** declarations with the same name | ✅ | ❌ |
+| Unions, tuples, primitives | ❌ | ✅ |
+
+**Rule of thumb:** use `interface` for object shapes that others extend, and `type` for everything else. Pick one style and stay consistent.
+
+### Excess Property Checking
+```ts
+type User = { name: string };
+const a: User = { name: "Sam", age: 30 };
+// Error: Object literal may only specify known properties, and 'age' does not exist in type 'User'.
+
+const data = { name: "Sam", age: 30 };
+const b: User = data; // OK: not a fresh literal
+```
+Only **fresh object literals** are checked for extras, which catches typos like `nmae`.
+
+### Object Type Compatibility
+```ts
+type User = { name: string; email: string };
+const x: User = { name: "Sam" };
+// Error: Property 'email' is missing in type '{ name: string; }' but required in type 'User'.
+
+const full = { name: "Sam", email: "s@x.com", age: 30 };
+const y: User = full; // OK: extra properties are fine for a variable
+```
+An object is assignable when it has **at least** every required property, with matching types.
+
+> ⚠️ **Warning:** `{}` and `object` don't mean "an empty object." `{}` accepts almost any non-null value. Use `Record<string, never>` for a truly empty object.
+
+> ⚠️ **Warning:** `readonly` doesn't freeze the value. Use `Object.freeze` for run-time protection.
+
+> 🏆 **Golden Rule:** **Describe the shape once (alias or interface), mark optional with `?`, and let excess-property checks catch your typos.**
