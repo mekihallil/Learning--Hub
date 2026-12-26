@@ -488,3 +488,98 @@ An object is assignable when it has **at least** every required property, with m
 > ⚠️ **Warning:** `readonly` doesn't freeze the value. Use `Object.freeze` for run-time protection.
 
 > 🏆 **Golden Rule:** **Describe the shape once (alias or interface), mark optional with `?`, and let excess-property checks catch your typos.**
+
+
+
+
+
+
+
+## 📚 5. Arrays and Tuples
+
+### Array Type Annotations
+```ts
+let nums: number[] = [1, 2, 3];
+let names: Array<string> = ["a", "b"];   // same thing
+nums.push("4"); // Error: Argument of type 'string' is not assignable to parameter of type 'number'.
+```
+`number[]` is the usual style.
+
+### Typed Arrays
+Every element must match the array's type, and TS infers it:
+```ts
+const mixed = [1, "a"];          // (string | number)[]
+const empty: string[] = [];      // annotate empty arrays, or they become any[]
+```
+JavaScript's **binary** typed arrays (`Uint8Array`, `Float64Array`) are also typed:
+```ts
+const bytes: Uint8Array = new Uint8Array([255, 1, 0]);
+```
+
+### Array of Objects
+```ts
+type User = { id: number; name: string };
+const users: User[] = [{ id: 1, name: "Sam" }, { id: 2, name: "Priya" }];
+
+const names = users.map((u) => u.name);         // string[]
+const sam = users.find((u) => u.name === "Sam"); // User | undefined
+sam.id; // Error: 'sam' is possibly 'undefined'.
+```
+
+### Readonly Arrays
+```ts
+const days: readonly string[] = ["Mon", "Tue"];
+days.push("Wed"); // Error: Property 'push' does not exist on type 'readonly string[]'.
+const copy = [...days, "Wed"];  // make a new array instead
+```
+Also written `ReadonlyArray<string>`.
+
+### Multidimensional Arrays
+```ts
+const grid: number[][] = [[1, 2], [3, 4]];
+grid[1][0]; // 3
+```
+
+### Tuples
+A **fixed-length** array where each position has its own type:
+```ts
+let pair: [string, number] = ["age", 30];
+const [label, value] = pair;
+pair = [30, "age"]; // Error: Type 'number' is not assignable to type 'string'.
+pair[2];            // Error: Tuple type '[string, number]' of length '2' has no element at index '2'.
+```
+Common use: returning **two values** from a function.
+
+### Optional Tuple Elements
+```ts
+let point: [number, number, number?] = [1, 2];   // z is optional
+```
+Optional elements must come **last**.
+
+### Readonly Tuples
+```ts
+const origin: readonly [number, number] = [0, 0];
+origin[0] = 1; // Error: Cannot assign to '0' because it is a read-only property.
+const pair = [1, "a"] as const;   // readonly [1, "a"]
+```
+
+### Named Tuples
+```ts
+type Range = [start: number, end: number];
+function between(...r: Range) {}
+```
+Labels are **documentation** for editors only, and they don't change behavior.
+
+### Tuple vs Array
+| | Array | Tuple |
+|---|---|---|
+| Length | **Any** | **Fixed** |
+| Element types | **All the same** | **Per position** |
+| Typical use | A list of similar items | A small, ordered record (`[x, y]`, `[value, setValue]`) |
+| Example | `string[]` | `[string, number]` |
+
+> ⚠️ **Warning:** `push` is **allowed** on a tuple. `pair.push(5)` compiles, even though the length "should be" 2. Use `readonly` tuples to prevent it.
+
+> ⚠️ **Warning:** `arr[10]` is typed as the element type, not `T | undefined`. Enable `noUncheckedIndexedAccess` to catch it.
+
+> 🏆 **Golden Rule:** **Arrays for lists of the same thing, tuples for small fixed groups of different things.** Add `readonly` whenever the data shouldn't change.
