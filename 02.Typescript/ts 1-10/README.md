@@ -233,3 +233,154 @@ function log(msg: string): void { console.log(msg); }
 > ⚠️ **Warning:** `typeof null` is `"object"` in JavaScript. Check `value === null` explicitly.
 
 > 🏆 **Golden Rule:** **Use `unknown` instead of `any`, and `never` to prove you handled every case.**
+
+
+
+
+
+
+## 🧠 3. Type System
+
+### Static vs Dynamic Typing
+| | Dynamic (JavaScript) | Static (TypeScript) |
+|---|---|---|
+| Types checked | **While running** | **Before running** |
+| A variable's type can change | ✅ | ❌ (unless you allow it) |
+| Errors caught | Late | Early |
+
+Types exist **only at compile time**. They're erased from the JavaScript.
+
+### Type Annotations
+```ts
+let age: number = 30;
+function double(n: number): number { return n * 2; }
+```
+`: type` after a name tells TS what it must be.
+
+### Type Inference
+TS works out types for you:
+```ts
+let city = "Addis";   // inferred: string
+const count = 3;      // inferred: 3 (the literal)
+function add(a: number, b: number) { return a + b; } // return type inferred: number
+```
+**Rule of thumb:** annotate function **parameters**, let TS infer the rest.
+
+### Type Checking
+```ts
+let n: number = 5;
+n.toUpperCase(); // Error: Property 'toUpperCase' does not exist on type 'number'.
+```
+Run `npx tsc --noEmit` to check a whole project.
+
+### Type Compatibility
+TS uses **structural typing**: shape matters, not names.
+```ts
+type Named = { name: string };
+const user = { name: "Sam", age: 30 };
+const n: Named = user; // OK: it has everything Named needs
+```
+
+### Type Widening
+```ts
+let a = "hi";          // string   (widened, because let can change)
+const b = "hi";        // "hi"     (stays literal)
+const c = { dir: "left" };            // { dir: string }
+const d = { dir: "left" } as const;   // { readonly dir: "left" }
+
+function move(dir: "left" | "right") {}
+move(c.dir); // Error: Argument of type 'string' is not assignable to parameter of type '"left" | "right"'.
+move(d.dir); // OK
+```
+
+### Type Narrowing
+TS refines a type inside a check:
+```ts
+function show(x: string | number) {
+  if (typeof x === "string") return x.toUpperCase(); // string here
+  return x.toFixed(2);                                // number here
+}
+```
+| Check | Narrows by |
+|---|---|
+| `typeof x === "string"` | Primitive type |
+| `x instanceof Date` | Class |
+| `"swim" in animal` | Property exists |
+| `x === null` or `if (x)` | Null, undefined, truthiness |
+| `r.ok` (a shared literal field) | **Discriminated union** |
+
+**Custom type guard:**
+```ts
+function isString(x: unknown): x is string { return typeof x === "string"; }
+```
+
+### Union Types
+```ts
+let id: string | number;
+id = "abc"; id = 42;
+id.toFixed(2); // Error: Property 'toFixed' does not exist on type 'string | number'.
+```
+A union means **one of**. Only members common to every option are available until you narrow.
+
+### Intersection Types
+```ts
+type Named = { name: string };
+type Aged = { age: number };
+type Person = Named & Aged;   // must have both
+const p: Person = { name: "Sam", age: 30 };
+```
+
+### Literal Types
+```ts
+type Direction = "left" | "right";
+function go(d: Direction) {}
+go("up"); // Error: Argument of type '"up"' is not assignable to parameter of type 'Direction'.
+```
+Also numbers (`1 | 2 | 3`) and booleans (`true`).
+
+### Type Aliases
+```ts
+type ID = string | number;
+type Point = { x: number; y: number };
+```
+A name for any type, useful for unions and repeated shapes.
+
+### Type Assertions
+```ts
+const el = document.getElementById("app") as HTMLDivElement;
+const len = maybeName!.length;              // ! = "trust me, not null"
+const x = "5" as number;                    // Error: Conversion of type 'string' to type 'number' may be a mistake...
+```
+An assertion tells the compiler "I know better." It does **nothing at run time**. TS only allows it when the types overlap.
+
+### Type Casting
+In TypeScript, "casting" really means **assertion**: no conversion happens. To change the **actual value**, convert it:
+| Goal | Write |
+|---|---|
+| Text to number | `Number("5")` or `parseInt("5", 10)` |
+| Number to text | `String(5)` or `(5).toString()` |
+| Anything to boolean | `Boolean(x)` or `!!x` |
+```ts
+const wrong = "5" as unknown as number; // lies to the compiler, still a string at run time
+const right = Number("5");              // really a number
+```
+
+### Subtypes and Supertypes
+```ts
+let lit: "a" = "a";
+let s: string = lit;     // OK: "a" is a subtype of string
+let back: "a" = s;       // Error: Type 'string' is not assignable to type '"a"'.
+```
+```
+unknown          (top: everything fits in it)
+  └─ string, number, boolean, object
+       └─ "a", 1, true   (literals)
+            └─ never     (bottom: fits in everything)
+```
+A **subtype can go anywhere its supertype is expected**, never the other way. (`any` sits outside the hierarchy and breaks the rules.)
+
+> ⚠️ **Warning:** Assertions silence the compiler, **not** the bug. If you're wrong, it crashes at run time.
+
+> ⚠️ **Warning:** `let` widens literals. Use `const` or `as const` when you need the exact value.
+
+> 🏆 **Golden Rule:** **Let inference do the easy work, narrow unions with checks, and use assertions only when you truly know more than the compiler.**
