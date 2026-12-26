@@ -1674,3 +1674,6 @@ test/
 > ⚠️ **Warning:** Never point `ADMIN_DATABASE_URL` at a real database. The `_test` name check is your seatbelt.
 
 > 🏆 **Golden Rule:** **Give every test file its own private world, and tests can run side by side.** Fast, repeatable, and trustworthy.
+
+
+DATABASE_URL=postgres://postgres:password@localhost:5433/socialnetwork-test
