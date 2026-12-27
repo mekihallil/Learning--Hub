@@ -1170,3 +1170,181 @@ const Named = class Inner { static kind = "named"; };   // Inner is only visible
 > ⚠️ **Warning:** Arrow-function properties create **one function per instance**. Use normal methods unless you need bound `this`.
 
 > 🏆 **Golden Rule:** **Keep data private, expose small methods, and mark what never changes as `readonly`.**
+
+
+
+
+
+
+## 🧬 10. Inheritance
+
+### Introduction to Inheritance
+A class can **reuse and extend** another class. It models an **"is a"** relationship (a Dog **is an** Animal).
+
+### Parent and Child Classes
+```ts
+class Animal {
+  constructor(public name: string) {}
+  speak(): string { return `${this.name} makes a sound`; }
+}
+class Dog extends Animal {}          // child (subclass), with Animal as the parent (base class)
+```
+
+### The `extends` Keyword
+```ts
+const d = new Dog("Rex");
+d.speak();             // "Rex makes a sound" (inherited)
+d instanceof Animal;   // true
+```
+A class can extend **only one** class.
+
+### The `super` Keyword
+```ts
+class Dog extends Animal {
+  constructor(name: string, public breed: string) {
+    super(name);                       // call the parent's constructor first
+  }
+  speak() { return super.speak() + " (woof)"; }   // call the parent's method
+}
+```
+```ts
+class Bad extends Animal {
+  constructor(name: string) {
+    this.name = name;   // Error: 'super' must be called before accessing 'this' in the constructor of a derived class.
+    super(name);
+  }
+}
+```
+
+### Constructor Inheritance
+```ts
+class Cat extends Animal {}                     // no constructor: the parent's is used
+new Cat("Tom");
+
+class Bird extends Animal {
+  constructor(name: string, public canFly: boolean) {}
+  // Error: Constructors for derived classes must contain a 'super' call.
+}
+```
+
+### Method Overriding
+```ts
+class Dog extends Animal {
+  override speak() { return "Woof"; }
+}
+```
+With `"noImplicitOverride": true`, forgetting the keyword is an error:
+```
+This member must have an 'override' modifier because it overrides a member in the base class 'Animal'.
+```
+An override must keep a **compatible signature**.
+
+### Property Inheritance
+```ts
+class Dog extends Animal {
+  bark() { return this.name; }       // name is inherited
+}
+new Dog("Rex").name;                 // "Rex"
+```
+Children inherit public and protected members. `private` ones aren't accessible.
+
+### Protected Members
+```ts
+class Account {
+  protected balance = 0;
+}
+class Savings extends Account {
+  addInterest() { this.balance *= 1.05; }   // OK in a subclass
+}
+new Savings().balance;   // Error: Property 'balance' is protected and only accessible within class 'Account' and its subclasses.
+```
+
+### Abstract Classes
+```ts
+abstract class Shape {
+  abstract area(): number;                   // no body: children must provide it
+  describe() { return `Area: ${this.area()}`; }   // shared, concrete code
+}
+new Shape();   // Error: Cannot create an instance of an abstract class.
+```
+An abstract class is a **half-finished** parent you can't instantiate.
+
+### Abstract Methods
+```ts
+class Square extends Shape {
+  constructor(private side: number) { super(); }
+  area() { return this.side ** 2; }
+}
+class Broken extends Shape {}
+// Error: Non-abstract class 'Broken' does not implement inherited abstract member 'area' from class 'Shape'.
+```
+
+### Implementing Interfaces
+```ts
+interface Pet { name: string; play(): void }
+
+class Puppy implements Pet {
+  constructor(public name: string) {}
+  play() { console.log("fetch!"); }
+}
+class Fish implements Pet {
+  play() {}
+}   // Error: Class 'Fish' incorrectly implements interface 'Pet'. Property 'name' is missing in type 'Fish' but required in type 'Pet'.
+```
+`implements` only **checks** the shape. It adds no code, and interfaces are erased.
+
+### Multiple Interface Inheritance
+```ts
+interface Walker { walk(): void }
+interface Swimmer { swim(): void }
+
+class Duck implements Walker, Swimmer {          // one class, many interfaces
+  walk() {}
+  swim() {}
+}
+interface Amphibian extends Walker, Swimmer {}   // an interface can extend several
+```
+
+### Mixins
+A pattern for adding abilities **without** multiple `extends`:
+```ts
+type Constructor<T = {}> = new (...args: any[]) => T;
+
+function Timestamped<TBase extends Constructor>(Base: TBase) {
+  return class extends Base {
+    createdAt = new Date();
+  };
+}
+
+class User { constructor(public name: string) {} }
+const TimestampedUser = Timestamped(User);
+const u = new TimestampedUser("Sam");
+u.name;        // "Sam"
+u.createdAt;   // Date
+```
+Each mixin is a **function that takes a class and returns a bigger class**.
+
+### Inheritance vs Composition
+```ts
+// Inheritance: "is a"
+class Dog extends Animal {}
+
+// Composition: "has a"
+class Engine { start() {} }
+class Car {
+  constructor(private engine: Engine) {}
+  drive() { this.engine.start(); }
+}
+```
+| | Inheritance | Composition |
+|---|---|---|
+| Relationship | **is a** | **has a** |
+| Coupling | Tight (child depends on parent) | Loose |
+| Flexibility | Fixed at class definition | Swap parts at run time |
+| Use when | A true "is a" with shared behavior | Reusing behavior without a family tree |
+
+> ⚠️ **Warning:** Deep inheritance chains get fragile. A change in a parent can break every child.
+
+> ⚠️ **Warning:** `implements` doesn't inherit any code. You must write every member yourself.
+
+> 🏆 **Golden Rule:** **Prefer composition, and keep inheritance shallow.** Use abstract classes for a shared base, and interfaces for contracts.
