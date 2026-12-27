@@ -841,3 +841,147 @@ const b = first(["x", "y"]);     // string | undefined
 > ⚠️ **Warning:** A `void` callback type accepts a function that returns something. The result is just ignored.
 
 > 🏆 **Golden Rule:** **Annotate parameters, let TypeScript infer locals, and annotate return types on public functions.**
+
+
+
+
+
+
+## 🧬 8. Generics
+
+### Introduction to Generics
+Generics let a function or type work with **many types without losing which one**.
+```ts
+function identityAny(v: any): any { return v; }
+const a = identityAny("hi");     // any: the type is lost
+
+function identity<T>(v: T): T { return v; }
+const b = identity("hi");        // string
+```
+> Analogy: a **labelled box**. The box type is fixed, and the label (`T`) says what's inside.
+
+### Generic Functions
+```ts
+function wrap<T>(value: T): T[] { return [value]; }
+wrap(1);            // number[]  (inferred)
+wrap<string>("a");  // string[]  (explicit)
+```
+
+### Generic Type Parameters
+`T` is a **placeholder** filled in at the call. Common names: `T` (type), `U` (second), `K` (key), `V` (value), `E` (element).
+
+### Multiple Type Parameters
+```ts
+function pair<A, B>(a: A, b: B): [A, B] { return [a, b]; }
+const p = pair("age", 30);       // [string, number]
+
+function map<T, U>(items: T[], fn: (x: T) => U): U[] { return items.map(fn); }
+```
+
+### Generic Constraints
+```ts
+function len<T extends { length: number }>(x: T): number { return x.length; }
+len("abc");       // 3
+len([1, 2]);      // 2
+len(5);           // Error: Argument of type 'number' is not assignable to parameter of type '{ length: number; }'.
+```
+`extends` means "must at least have this shape."
+
+### Generic Interfaces
+```ts
+interface Box<T> { value: T }
+interface ApiResponse<T> { data: T; error?: string }
+
+const r: ApiResponse<{ id: number }> = { data: { id: 1 } };
+```
+
+### Generic Classes
+```ts
+class Stack<T> {
+  private items: T[] = [];
+  push(item: T) { this.items.push(item); }
+  pop(): T | undefined { return this.items.pop(); }
+}
+const s = new Stack<number>();
+s.push(1);
+s.push("a");   // Error: Argument of type 'string' is not assignable to parameter of type 'number'.
+```
+
+### Generic Type Aliases
+```ts
+type Maybe<T> = T | null;
+type Pair<A, B> = [A, B];
+type Callback<T> = (data: T) => void;
+```
+
+### Generic Default Values
+```ts
+interface Response<T = unknown> { data: T }
+const r: Response = { data: 123 };        // T is unknown
+const s: Response<string> = { data: "x" };
+```
+
+### Keyof Operator
+```ts
+type User = { id: number; name: string };
+type UserKey = keyof User;                 // "id" | "name"
+
+function getProp<T, K extends keyof T>(obj: T, key: K): T[K] { return obj[key]; }
+const u: User = { id: 1, name: "Sam" };
+getProp(u, "name");     // string
+getProp(u, "email");    // Error: Argument of type '"email"' is not assignable to parameter of type '"id" | "name"'.
+```
+
+### Generic Arrays
+```ts
+function last<T>(arr: T[]): T | undefined { return arr[arr.length - 1]; }
+function readOnly<T>(arr: readonly T[]): T | undefined { return arr[0]; }
+const list: Array<string> = ["a"];   // same as string[]
+```
+
+### Generic Objects
+```ts
+const scores: Record<string, number> = { sam: 90 };
+
+type Dict<T> = { [key: string]: T };
+type Partial2<T> = { [K in keyof T]?: T[K] };   // how built-in Partial works
+```
+| Built-in | Meaning |
+|---|---|
+| `Partial<T>` | All properties optional |
+| `Required<T>` | All required |
+| `Readonly<T>` | All readonly |
+| `Pick<T, K>` | Keep only keys `K` |
+| `Omit<T, K>` | Remove keys `K` |
+| `Record<K, V>` | Keys `K`, values `V` |
+
+### Generic Constraints with Extends
+```ts
+function merge<T extends object, U extends object>(a: T, b: U): T & U { return { ...a, ...b }; }
+
+function pluck<T, K extends keyof T>(items: T[], key: K): T[K][] {
+  return items.map((i) => i[key]);          // K is constrained by T
+}
+```
+A constraint can **refer to another parameter**.
+
+### Generics vs Function Overloading
+```ts
+// Overloads: fixed pairs of input and output
+function toArray(x: string): string[];
+function toArray(x: number): number[];
+function toArray(x: any) { return [x]; }
+
+// Generic: one signature covers everything
+function toArray2<T>(x: T): T[] { return [x]; }
+```
+| | Generics | Overloads |
+|---|---|---|
+| Use when | The output type **depends on** the input type | A few **different argument shapes** with unrelated results |
+| Scales to new types | ✅ Automatically | ❌ Add a signature each time |
+
+> ⚠️ **Warning:** Don't add a type parameter used only once. `function f<T>(x: T): void` is just `function f(x: unknown)`.
+
+> ⚠️ **Warning:** Generics are **erased** at run time. You can't write `new T()` or `typeof T`.
+
+> 🏆 **Golden Rule:** **Use generics when a type should flow from input to output, and constrain them with `extends` so you can use what you need.**
