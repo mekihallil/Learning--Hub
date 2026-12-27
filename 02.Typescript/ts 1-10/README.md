@@ -583,3 +583,100 @@ Labels are **documentation** for editors only, and they don't change behavior.
 > ⚠️ **Warning:** `arr[10]` is typed as the element type, not `T | undefined`. Enable `noUncheckedIndexedAccess` to catch it.
 
 > 🏆 **Golden Rule:** **Arrays for lists of the same thing, tuples for small fixed groups of different things.** Add `readonly` whenever the data shouldn't change.
+
+
+
+
+
+## 🔢 6. Enums
+
+An **enum** is a named set of constants.
+
+### Numeric Enums
+```ts
+enum Direction { Up, Down, Left, Right }   // 0, 1, 2, 3
+enum Status { Active = 1, Inactive, Banned } // 1, 2, 3 (counts up from the last value)
+
+let d: Direction = Direction.Left;          // 2
+let s: Direction = 5;                        // Error: Type '5' is not assignable to type 'Direction'.
+```
+Without a value, a member is the previous one plus 1. Since TypeScript 5.0, an out-of-range **literal** is an error.
+
+### String Enums
+```ts
+enum Role { Admin = "ADMIN", User = "USER" }
+const r: Role = Role.Admin;           // "ADMIN"
+const bad: Role = "ADMIN";            // Error: Type '"ADMIN"' is not assignable to type 'Role'.
+```
+Every member needs a value, and the output is readable in logs and databases.
+
+### Heterogeneous Enums
+```ts
+enum Mixed { No = 0, Yes = "YES" }
+```
+Mixes numbers and strings. It works, but there's rarely a good reason to.
+
+### Computed Enums
+```ts
+enum File { Read = 1 << 0, Write = 1 << 1, Size = "abc".length }
+enum Broken { A = "x".length, B }   // Error: Enum member must have initializer.
+```
+Values calculated at run time are allowed in numeric enums, but the member **after** one needs its own value.
+
+### Constant Enums
+```ts
+const enum Color { Red, Green }
+let c = Color.Red;     // compiled to: let c = 0 /* Color.Red */;
+```
+`const enum` leaves **no object** in the JavaScript, so it's smaller. The cost: you can't loop over it, `Color[0]` is an error, and bundlers using `isolatedModules` handle it badly.
+
+### Enum Members
+```ts
+enum Direction { Up, Down }
+type OnlyUp = Direction.Up;                 // each member is also a type
+const names = Object.keys(Direction);       // numeric enums include reverse keys
+type Keys = keyof typeof Direction;         // "Up" | "Down"
+```
+
+### Reverse Mapping
+```ts
+enum Direction { Up, Down }
+Direction[0];       // "Up"
+Direction.Up;       // 0
+```
+**Numeric enums only.** String enums don't get it. This is the JavaScript TypeScript generates:
+```js
+var Direction;
+(function (Direction) {
+    Direction[Direction["Up"] = 0] = "Up";
+    Direction[Direction["Down"] = 1] = "Down";
+})(Direction || (Direction = {}));
+```
+
+### Enums vs Objects
+```ts
+const Direction = { Up: "UP", Down: "DOWN" } as const;
+type Direction = (typeof Direction)[keyof typeof Direction];   // "UP" | "DOWN"
+```
+| | `enum` | `as const` object |
+|---|---|---|
+| Real JavaScript code generated | ✅ | ✅ (just an object) |
+| Works with Node's type stripping and `erasableSyntaxOnly` | ❌ | ✅ |
+| Reverse mapping | Numeric only | ❌ |
+| Can't accidentally accept a plain string | ✅ (string enums) | ❌ |
+
+### Enums as Union Types
+```ts
+type Status = "active" | "inactive";    // no runtime code at all
+function set(s: Status) {}
+set("active");
+```
+Union enum members behave like unions too (`Direction.Up | Direction.Down`).
+
+**Which to pick?** String literal unions for most things, an `as const` object when you also need the values at run time, and `enum` when your codebase already uses them.
+
+> ⚠️ **Warning:** Numeric enums print as numbers in logs and JSON. Prefer string members.
+
+> ⚠️ **Warning:** `enum` is **not** erasable. Node's type stripping rejects it. Use `tsx`, `tsc`, or switch to a union.
+
+> 🏆 **Golden Rule:** **Default to string literal unions.** Reach for an enum only when you need a run-time object with named members.
