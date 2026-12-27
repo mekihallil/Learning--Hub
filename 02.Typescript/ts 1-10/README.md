@@ -985,3 +985,188 @@ function toArray2<T>(x: T): T[] { return [x]; }
 > ⚠️ **Warning:** Generics are **erased** at run time. You can't write `new T()` or `typeof T`.
 
 > 🏆 **Golden Rule:** **Use generics when a type should flow from input to output, and constrain them with `extends` so you can use what you need.**
+
+
+
+
+
+## 🏛️ 9. Classes and Objects
+
+### Introduction to Classes
+A class is a **blueprint** for objects (data plus behavior). JavaScript has classes, and TypeScript adds **types and access modifiers**.
+
+### Creating Classes
+```ts
+class User {
+  name: string;
+  constructor(name: string) { this.name = name; }
+}
+class Bad { name: string; }   // Error: Property 'name' has no initializer and is not definitely assigned in the constructor.
+```
+Each property must be given a value (strict mode).
+
+### Objects and Instances
+```ts
+const sam = new User("Sam");
+sam instanceof User;     // true
+```
+`new` builds an **instance**, an object made from the class.
+
+### Constructors
+```ts
+class Point {
+  constructor(public x = 0, public y = 0) {}
+}
+new Point();       // x: 0, y: 0
+new Point(3, 4);
+```
+A class has **one** constructor, with optional and default parameters. (`public x` here is a parameter property, shown below.)
+
+### Properties and Methods
+```ts
+class Counter {
+  count = 0;                    // property with a default
+  increment(): void { this.count++; }
+  get isZero() { return this.count === 0; }
+}
+```
+
+### The `this` Keyword
+```ts
+class Greeter {
+  constructor(private name: string) {}
+  greet() { return `Hi, ${this.name}`; }
+  greetArrow = () => `Hi, ${this.name}`;      // bound to the instance
+}
+const g = new Greeter("Sam");
+const f = g.greet;
+f();             // run-time TypeError: Cannot read properties of undefined (reading 'name')
+const h = g.greetArrow;
+h();             // "Hi, Sam"
+```
+A method **loses `this`** when you detach it (callbacks, event handlers). Use an arrow property, or `.bind(g)`.
+
+### Classes as Types
+```ts
+function show(u: User) { return u.name; }
+show(new User("Sam"));
+show({ name: "Priya" });   // OK: structural typing (topic 3)
+```
+A class name is both a **value** and a **type**.
+
+### Access Modifiers
+| Modifier | Reachable from |
+|---|---|
+| `public` (default) | Anywhere |
+| `protected` | The class and its subclasses |
+| `private` | The class only (checked at compile time) |
+| `#name` | The class only, **enforced at run time** |
+
+### Public Properties
+```ts
+class A { public id = 1; }     // "public" is optional
+```
+
+### Private Properties
+```ts
+class Account {
+  private balance = 100;
+  #pin = 1234;                    // real JavaScript privacy
+}
+const a = new Account();
+a.balance;   // Error: Property 'balance' is private and only accessible within class 'Account'.
+a.#pin;      // Error: Property '#pin' is not accessible outside class 'Account' because it has a private identifier.
+```
+`private` is erased in the JavaScript, so it's only a compile-time rule. `#` really hides the field.
+
+### Protected Properties
+```ts
+class Base { protected secret = "x"; }
+new Base().secret;   // Error: Property 'secret' is protected and only accessible within class 'Base' and its subclasses.
+```
+
+### Readonly Properties
+```ts
+class Order {
+  readonly id: number;
+  constructor(id: number) { this.id = id; }   // allowed here
+  cancel() { this.id = 0; }                    // Error: Cannot assign to 'id' because it is a read-only property.
+}
+```
+
+### Getters and Setters
+```ts
+class Temp {
+  private _c = 0;
+  get fahrenheit() { return this._c * 1.8 + 32; }
+  set celsius(v: number) { this._c = v; }
+}
+const t = new Temp();
+t.celsius = 100;
+t.fahrenheit;          // 212
+t.fahrenheit = 5;      // Error: Cannot assign to 'fahrenheit' because it is a read-only property.
+```
+A getter with no setter is **read-only**.
+
+### Static Properties
+```ts
+class User {
+  static count = 0;
+  constructor() { User.count++; }
+}
+User.count;    // on the class
+new User().count; // Error: Property 'count' does not exist on type 'User'. Did you mean to access the static member 'User.count' instead?
+```
+
+### Static Methods
+```ts
+class User {
+  constructor(public name: string) {}
+  static create(name: string) { return new User(name); }
+}
+const u = User.create("Sam");
+```
+
+### Static Blocks
+```ts
+class Config {
+  static values: string[];
+  static {
+    Config.values = ["a", "b"];      // runs once, when the class is defined
+  }
+}
+```
+
+### Parameter Properties
+```ts
+class User {
+  constructor(private name: string, public readonly id: number) {}
+}
+// Same as declaring both properties and assigning them in the constructor
+```
+> ⚠️ This is **not erasable** syntax. Node's type stripping and `erasableSyntaxOnly` reject it.
+
+### Method Overriding
+```ts
+class Animal { speak() { return "..."; } }
+class Dog extends Animal {
+  override speak() { return "Woof"; }
+}
+```
+`override` makes the compiler check the parent really has that method (more in topic 10).
+
+### Class Expressions
+```ts
+const Point = class {
+  constructor(public x: number, public y: number) {}
+};
+const p = new Point(1, 2);
+
+const Named = class Inner { static kind = "named"; };   // Inner is only visible inside
+```
+
+> ⚠️ **Warning:** `private` stops **TypeScript code**, not JavaScript callers. Use `#` for real secrecy.
+
+> ⚠️ **Warning:** Arrow-function properties create **one function per instance**. Use normal methods unless you need bound `this`.
+
+> 🏆 **Golden Rule:** **Keep data private, expose small methods, and mark what never changes as `readonly`.**
