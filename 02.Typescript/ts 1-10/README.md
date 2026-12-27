@@ -680,3 +680,164 @@ Union enum members behave like unions too (`Direction.Up | Direction.Down`).
 > ⚠️ **Warning:** `enum` is **not** erasable. Node's type stripping rejects it. Use `tsx`, `tsc`, or switch to a union.
 
 > 🏆 **Golden Rule:** **Default to string literal unions.** Reach for an enum only when you need a run-time object with named members.
+
+
+
+
+
+
+## ⚙️ 7. Functions
+
+### Function Declarations
+```ts
+function add(a: number, b: number): number {
+  return a + b;
+}
+```
+Hoisted, so you can call it before the line where it's written.
+
+### Function Expressions
+```ts
+const add = function (a: number, b: number): number {
+  return a + b;
+};
+```
+
+### Arrow Functions
+```ts
+const add = (a: number, b: number): number => a + b;
+const log = (msg: string) => console.log(msg);
+```
+Arrow functions keep the surrounding `this` (topic 9).
+
+### Function Type Annotations
+```ts
+let op: (a: number, b: number) => number;
+op = (x, y) => x * y;               // x and y are inferred as numbers
+
+type BinaryOp = (a: number, b: number) => number;
+const sub: BinaryOp = (a, b) => a - b;
+```
+
+### Parameter Types
+```ts
+function greet(name: string, age: number) {}
+greet("Sam");        // Error: Expected 2 arguments, but got 1.
+greet("Sam", "30");  // Error: Argument of type 'string' is not assignable to parameter of type 'number'.
+```
+TypeScript checks the **count** and the **types**.
+
+### Return Types
+```ts
+function half(n: number): number { return n / 2; }   // annotated
+function double(n: number) { return n * 2; }          // inferred: number
+function bad(): number { return "x"; }                // Error: Type 'string' is not assignable to type 'number'.
+```
+Annotate return types on exported functions. It documents them and catches accidental changes.
+
+### Optional Parameters
+```ts
+function greet(name: string, title?: string) {
+  return title ? `${title} ${name}` : name;       // title is string | undefined
+}
+function wrong(a?: number, b: number) {}          // Error: A required parameter cannot follow an optional parameter.
+```
+
+### Default Parameters
+```ts
+function power(base: number, exp = 2) { return base ** exp; }   // exp is a number
+power(3);              // 9
+power(3, undefined);   // 9: passing undefined uses the default
+```
+
+### Rest Parameters
+```ts
+function sum(...nums: number[]): number {
+  return nums.reduce((a, b) => a + b, 0);
+}
+sum(1, 2, 3);
+sum(...[4, 5]);
+```
+
+### Void Return Type
+```ts
+function log(msg: string): void { console.log(msg); }
+type Callback = () => void;
+const cb: Callback = () => 42;     // OK: a callback type with void may return anything
+function strict(): void { return 42; }   // Error: Type 'number' is not assignable to type 'void'.
+```
+
+### Never Return Type
+```ts
+function fail(msg: string): never { throw new Error(msg); }
+function loop(): never { while (true) {} }
+```
+
+### Function Overloading
+```ts
+function format(x: string): string;
+function format(x: number): string;
+function format(x: string | number): string {   // implementation: not visible to callers
+  return typeof x === "string" ? x.trim() : x.toFixed(2);
+}
+format("  hi ");
+format(3.14159);
+format(true);     // Error: No overload matches this call.
+```
+
+### Function Call Signatures
+```ts
+type Counter = {
+  (start: number): string;     // callable
+  description: string;          // and has a property
+};
+```
+
+### Anonymous Functions
+```ts
+const nums = [1, 2, 3];
+const doubled = nums.map((n) => n * 2);   // n is inferred as number
+```
+The type is inferred from **context** (contextual typing), so you rarely annotate callbacks.
+
+### Async Functions
+```ts
+async function load(id: number): Promise<string> {
+  const res = await fetch(`/api/${id}`);
+  return res.text();
+}
+async function wrong(): string {}   // Error: The return type of an async function or method must be the global Promise<T> type.
+```
+
+### Parameter Destructuring
+```ts
+function area({ w, h }: { w: number; h: number }) { return w * h; }
+
+type Opts = { name: string; age?: number };
+function show({ name, age = 18 }: Opts) { return `${name}, ${age}`; }
+```
+
+### Callback Functions
+```ts
+function fetchData(done: (error: Error | null, data?: string) => void) {
+  done(null, "hello");
+}
+fetchData((err, data) => {
+  if (err) return;
+  console.log(data);
+});
+```
+
+### Polymorphic Functions
+One function that works for **many types** (generics, topic 8):
+```ts
+function first<T>(items: T[]): T | undefined { return items[0]; }
+const a = first([1, 2, 3]);      // number | undefined
+const b = first(["x", "y"]);     // string | undefined
+```
+
+> ⚠️ **Warning:** Overload **implementation** signatures aren't callable. Only the overload lines above them are.
+
+> ⚠️ **Warning:** A `void` callback type accepts a function that returns something. The result is just ignored.
+
+> 🏆 **Golden Rule:** **Annotate parameters, let TypeScript infer locals, and annotate return types on public functions.**
