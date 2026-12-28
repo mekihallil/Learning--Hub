@@ -100,3 +100,103 @@ JSON.stringify(new Circle(2));   // "{}"   (getters live on the prototype, so th
 > ⚠️ **Warning:** A setter that silently clamps or ignores bad input hides bugs. Throw instead.
 
 > 🏆 **Golden Rule:** **Use accessors to validate input and expose computed values.** Don't write them when a plain property is enough.
+
+
+
+
+## 🧱 13. Static Members
+
+### Introduction to Static Members
+**Static** members belong to the **class itself**, not to each instance.
+
+### Static Properties
+```ts
+class MathUtil {
+  static readonly PI = 3.14159;
+}
+class User {
+  static count = 0;
+  constructor() { User.count++; }
+}
+new User(); new User();
+User.count;    // 2
+```
+
+### Static Methods
+```ts
+class User {
+  constructor(public name: string) {}
+  static create(name: string) { return new User(name); }   // a factory
+}
+const u = User.create("Sam");
+```
+
+### Static Blocks
+```ts
+class Config {
+  static values: string[];
+  static {
+    Config.values = ["a", "b"];     // runs once, when the class is defined
+  }
+}
+```
+Good for setup that needs a few statements.
+
+### Accessing Static Members
+```ts
+User.count;                       // via the class
+new User().count;                 // Error: Property 'count' does not exist on type 'User'. Did you mean to access the static member 'User.count' instead?
+```
+Inside the class: `User.count`. In a **static method**, `this` is the class itself. From an instance method:
+```ts
+(this.constructor as typeof User).count;
+```
+
+### Static vs Instance Members
+| | Instance | Static |
+|---|---|---|
+| Belongs to | Each object | The class |
+| Reached with | `obj.member` | `ClassName.member` |
+| Has `this` of | The instance | The class |
+| Typical use | Per-object data | Counters, constants, factories, helpers |
+
+### Static Members in Inheritance
+```ts
+class Animal { static count = 0; static kind() { return "animal"; } }
+class Dog extends Animal {}
+
+Dog.kind();       // "animal" (inherited)
+Animal.count = 5;
+Dog.count;        // 5       (reads through to the parent)
+Dog.count = 9;    // creates Dog's OWN copy
+Animal.count;     // 5       (unchanged)
+```
+**Factory that works in subclasses:**
+```ts
+class Shape { static create() { return new this(); } }
+class Circle extends Shape {}
+Circle.create() instanceof Circle;   // true
+```
+Reserved names clash with function properties:
+```ts
+class User { static name = "x"; }
+// Error: Static property 'name' conflicts with built-in property 'Function.name' of constructor function 'User'.
+```
+
+### Static Members with Generics
+```ts
+class Box<T> {
+  constructor(public value: T) {}
+  static of<U>(value: U): Box<U> { return new Box(value); }   // its own type parameter
+  static empty: T;
+  // Error: Static members cannot reference class type parameters.
+}
+const b = Box.of(42);   // Box<number>
+```
+A static member exists **once for the class**, not once per `T`, so it can't use `T`.
+
+> ⚠️ **Warning:** Static state is **global state**. It makes tests harder and can leak between requests in a server.
+
+> ⚠️ **Warning:** `Dog.count++` on an inherited static creates a **separate** counter on `Dog`.
+
+> 🏆 **Golden Rule:** **Use statics for things that belong to the class as a whole**, such as constants and factories, and instances for per-object data.
