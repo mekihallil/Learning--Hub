@@ -200,3 +200,96 @@ A static member exists **once for the class**, not once per `T`, so it can't use
 > ⚠️ **Warning:** `Dog.count++` on an inherited static creates a **separate** counter on `Dog`.
 
 > 🏆 **Golden Rule:** **Use statics for things that belong to the class as a whole**, such as constants and factories, and instances for per-object data.
+
+
+
+
+
+## 🏗️ 14. Abstract Classes
+
+### Introduction to Abstract Classes
+An **abstract class** is a base class you **can't instantiate**. It holds shared code and **demands** that subclasses fill in the gaps.
+
+### Declaring Abstract Classes
+```ts
+abstract class Shape {
+  describe() { return `Area: ${this.area()}`; }   // shared code
+  abstract area(): number;                         // a gap for children
+}
+new Shape();   // Error: Cannot create an instance of an abstract class.
+```
+
+### Abstract Properties
+```ts
+abstract class Animal {
+  abstract readonly sound: string;
+  abstract get legs(): number;                     // abstract accessor
+  speak() { return this.sound; }
+}
+```
+
+### Abstract Methods
+```ts
+abstract class Shape { abstract area(): number; }   // no body
+class Plain { abstract area(): number; }
+// Error: Abstract methods can only appear within an abstract class.
+```
+
+### Implementing Abstract Methods
+```ts
+class Square extends Shape {
+  constructor(private side: number) { super(); }
+  area() { return this.side ** 2; }
+}
+class Broken extends Shape {}
+// Error: Non-abstract class 'Broken' does not implement inherited abstract member 'area' from class 'Shape'.
+```
+
+### Extending Abstract Classes
+```ts
+abstract class Polygon extends Shape {            // still abstract, so it needn't implement area()
+  abstract sides(): number;
+}
+class Triangle extends Polygon {                  // the concrete class implements everything
+  area() { return 1; }
+  sides() { return 3; }
+}
+```
+Only the **last, concrete** class must implement every abstract member.
+
+### Abstract Class Constructors
+```ts
+abstract class Base {
+  constructor() { this.init(); }
+  abstract init(): void;
+}
+class Child extends Base {
+  value = 5;
+  init() { console.log(this.value); }
+}
+new Child();   // prints: undefined
+```
+The parent's constructor runs **before** the child's fields are set. Don't call abstract methods from a constructor.
+
+### Abstract Classes vs Regular Classes
+| | Regular | Abstract |
+|---|---|---|
+| `new` it directly | ✅ | ❌ |
+| Can contain abstract members | ❌ | ✅ |
+| Can contain real code | ✅ | ✅ |
+| Exists at run time | ✅ | ✅ (`instanceof` works) |
+
+### Abstract Classes vs Interfaces
+| | Abstract class | Interface |
+|---|---|---|
+| Holds **implemented** code | ✅ | ❌ |
+| Has **constructors, private/protected** | ✅ | ❌ |
+| Extend/implement many | Extend **one** | Implement **many** |
+| Exists in JavaScript | ✅ | ❌ (erased) |
+| Best for | A shared base with common behavior | A contract |
+
+> ⚠️ **Warning:** `abstract` is **TypeScript only**. At run time, someone can still call the JavaScript class directly.
+
+> ⚠️ **Warning:** Prefer a small interface when there's no shared code to inherit.
+
+> 🏆 **Golden Rule:** **Use an abstract class when subclasses share code plus a required skeleton.** Use an interface when you only need the shape.
