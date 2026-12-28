@@ -427,3 +427,123 @@ interface Clash { x: number }
 > ⚠️ **Warning:** Accidental merging (two files declaring the same interface name) silently combines them.
 
 > 🏆 **Golden Rule:** **An interface is a contract.** Keep it small, and let classes and objects satisfy it.
+
+
+
+
+
+
+## 🔀 16. Declaration Merging
+
+### Introduction to Declaration Merging
+When two declarations share a **name**, the compiler **merges** them into one definition.
+| Combination | Merges? |
+|---|---|
+| interface + interface | ✅ |
+| namespace + namespace | ✅ |
+| namespace + class, function, or enum | ✅ (namespace **after** it) |
+| class + class | ❌ `Duplicate identifier` |
+| type alias + type alias | ❌ |
+
+### Interface Merging
+```ts
+interface Cloner { clone(a: string): string }
+interface Cloner { clone(a: number): number }
+// Merged: clone(a: number): number; clone(a: string): string;   (later blocks come first)
+```
+
+### Namespace Merging
+```ts
+namespace Shapes { export const pi = 3.14; }
+namespace Shapes { export function area(r: number) { return Shapes.pi * r * r; } }
+Shapes.area(2);
+```
+Only **exported** members are visible across blocks. Namespaces generate run-time code, so they aren't erasable, and ES modules are the modern replacement.
+
+### Class and Namespace Merging
+```ts
+class Album { label = new Album.Label(); }
+namespace Album { export class Label {} }     // adds an inner class
+
+namespace Late { }
+class Late { }
+// Error: A namespace declaration cannot be located prior to a class or function with which it is merged.
+```
+
+### Function and Namespace Merging
+```ts
+function buildLabel(name: string) { return buildLabel.prefix + name; }
+namespace buildLabel { export let prefix = "Hello, "; }   // properties on a function
+buildLabel("Sam");
+```
+
+### Enum and Namespace Merging
+```ts
+enum Color { Red, Green }
+namespace Color {
+  export function parse(s: string): Color { return Color[s as keyof typeof Color]; }
+}
+Color.parse("Green");   // 1
+```
+
+### Module Augmentation
+Add to a **module's existing types**:
+```ts
+// math.ts
+export interface Options { precision: number }
+
+// extra.ts
+import "./math";
+declare module "./math" {
+  interface Options { rounding?: "up" | "down" }
+}
+```
+The file must be a **module** (it has an `import` or `export`). You can **add** to existing declarations, not create new top-level ones, and default exports can't be augmented.
+
+### Global Augmentation
+```ts
+// types.d.ts
+export {};
+declare global {
+  interface Window { appVersion: string }
+  namespace Express {
+    interface Request { userId?: string }       // the common Express pattern
+  }
+}
+```
+Without `export {}`:
+```
+Error: Augmentations for the global scope can only be directly nested in external modules or ambient module declarations.
+```
+This only changes the **types**. You still add real run-time code yourself.
+
+### Declaration Files (`.d.ts`)
+A `.d.ts` holds **types only, no code**:
+```ts
+// logger.d.ts
+export declare function log(msg: string): void;
+export interface LogOptions { level: "info" | "warn" }
+```
+| Source | Where they come from |
+|---|---|
+| `"declaration": true` | `tsc` writes `.d.ts` next to your compiled JavaScript |
+| `@types/*` packages | Community types for JavaScript libraries (`npm i -D @types/node`) |
+| A `types` field in `package.json` | The library ships its own |
+
+### TypeScript Ambient Declarations
+`declare` tells the compiler "this exists at run time, trust me":
+```ts
+declare const VERSION: string;                  // injected by a bundler
+declare function track(event: string): void;    // from a script tag
+declare module "*.svg" {                        // non-code imports
+  const url: string;
+  export default url;
+}
+```
+`import logo from "./logo.svg"` now type-checks.
+
+> ⚠️ **Warning:** A wrong ambient declaration is a **lie**. The compiler trusts it, and it crashes at run time.
+
+> ⚠️ **Warning:** Include your `.d.ts` files in `tsconfig.json` (`include`), or the compiler won't see them.
+
+> 🏆 **Golden Rule:** **Merge interfaces and augment modules to extend types.** Prefer ES modules over namespaces in new code.
