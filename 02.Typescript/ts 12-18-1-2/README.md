@@ -547,3 +547,150 @@ declare module "*.svg" {                        // non-code imports
 > ⚠️ **Warning:** Include your `.d.ts` files in `tsconfig.json` (`include`), or the compiler won't see them.
 
 > 🏆 **Golden Rule:** **Merge interfaces and augment modules to extend types.** Prefer ES modules over namespaces in new code.
+
+
+
+
+
+## 🧬 17. JavaScript Prototypes
+
+This topic is **plain JavaScript**. TypeScript types it, but doesn't change how it works. Classes (topics 9 and 10) are built on top of it.
+
+### Introduction to Prototypes
+Every object has a hidden link, `[[Prototype]]`, to **another object**. If a property isn't found, JavaScript **looks on the linked object**.
+
+### Prototype Objects
+```js
+const animal = { eats: true };
+const rabbit = Object.create(animal);   // rabbit's prototype is animal
+rabbit.jumps = true;
+
+rabbit.jumps;   // true  (own property)
+rabbit.eats;    // true  (found on the prototype)
+```
+
+### Prototype Chain
+```
+rabbit → animal → Object.prototype → null
+```
+```js
+rabbit.toString();                                   // found on Object.prototype
+Object.getPrototypeOf(Object.getPrototypeOf(rabbit)) === Object.prototype;   // true
+Object.hasOwn(rabbit, "eats");                       // false (inherited)
+```
+Writing creates an **own** property and **shadows** the inherited one:
+```js
+rabbit.eats = false;     // rabbit gets its own "eats"; animal.eats stays true
+```
+
+### `__proto__` Property
+```js
+rabbit.__proto__ === animal;      // true
+const child = { __proto__: animal };    // valid in an object literal
+```
+It's a getter and setter on `Object.prototype`. Prefer `Object.getPrototypeOf` and `Object.create` in real code.
+
+### `prototype` Property
+Only **functions** have `.prototype`. It becomes the `[[Prototype]]` of objects created with `new`:
+```js
+function Dog(name) { this.name = name; }
+const d = new Dog("Rex");
+
+Dog.prototype.constructor === Dog;            // true
+Object.getPrototypeOf(d) === Dog.prototype;   // true
+```
+| | `__proto__` | `prototype` |
+|---|---|---|
+| Found on | **Any object** | **Functions** (not arrows) |
+| Means | "My parent" | "What my instances will inherit from" |
+
+### Constructor Functions
+```js
+function Dog(name) { this.name = name; }
+const d = new Dog("Rex");
+```
+`new` does four things: creates an object, links its prototype, runs the function with `this` as that object, and returns it. Without `new`:
+```js
+Dog("Rex");   // TypeError: Cannot set properties of undefined (setting 'name')   (strict mode and modules)
+```
+
+### Prototypal Inheritance
+```js
+function Animal(name) { this.name = name; }
+Animal.prototype.speak = function () { return this.name + " makes a sound"; };
+
+function Dog(name) { Animal.call(this, name); }          // run the parent constructor
+Dog.prototype = Object.create(Animal.prototype);          // link the chains
+Dog.prototype.constructor = Dog;                          // repair the constructor
+Dog.prototype.bark = function () { return "Woof"; };
+
+const d = new Dog("Rex");
+d.speak();             // "Rex makes a sound"
+d instanceof Animal;   // true
+```
+
+### Prototype-Based Methods
+```js
+function A() { this.hi = function () {}; }       // one new function per instance
+function B() {}
+B.prototype.hi = function () {};                  // one shared function
+
+new A().hi === new A().hi;   // false
+new B().hi === new B().hi;   // true
+```
+Methods on the prototype **save memory**, and classes do this for you.
+
+### Object Creation with `Object.create()`
+```js
+const proto = { greet() { return "hi " + this.name; } };
+const o = Object.create(proto, { name: { value: "Sam", enumerable: true } });
+o.greet();                    // "hi Sam"
+
+const dict = Object.create(null);   // no prototype, a clean dictionary
+```
+
+### `Object.getPrototypeOf()`
+```js
+Object.getPrototypeOf(rabbit) === animal;    // true
+animal.isPrototypeOf(rabbit);                 // true
+rabbit instanceof Object;                     // true (walks the chain)
+```
+
+### `Object.setPrototypeOf()`
+```js
+Object.setPrototypeOf(rabbit, { eats: false });
+```
+Changes the link **after creation**. It's slow and de-optimizes engines, so prefer `Object.create` at creation time.
+
+### Classes vs Prototypes
+```js
+class Dog {
+  constructor(name) { this.name = name; }
+  bark() { return "Woof"; }
+}
+typeof Dog;                                         // "function"
+Object.getPrototypeOf(Dog.prototype) === Object.prototype;   // true
+Dog("Rex");   // TypeError: Class constructor Dog cannot be invoked without 'new'
+```
+A `class` is **syntax sugar** over constructor functions and prototypes.
+| | Class | Constructor function |
+|---|---|---|
+| Needs `new` | ✅ (enforced) | By convention |
+| Methods enumerable | ❌ | ✅ |
+| Strict mode | Always | Optional |
+| Hoisted | ❌ (temporal dead zone) | ✅ |
+| `extends` and `super` | ✅ | Manual |
+
+### Prototype Inheritance vs Classical Inheritance
+| | Classical (Java, C#) | JavaScript prototypes |
+|---|---|---|
+| Blueprint | A class copies into objects | Objects **link to** other objects |
+| Changes to the parent | Fixed at compile time | **Live**: children see them |
+| Multiple inheritance | Usually not | Mixins and chains |
+| Structure | Class hierarchy | Chain of objects |
+
+> ⚠️ **Warning:** Never change `Object.prototype` or built-in prototypes. It affects **every** object, and `for...in` loops see the additions.
+
+> ⚠️ **Warning:** Properties found through `for...in` include **inherited** enumerable ones. Use `Object.keys` or `Object.hasOwn`.
+
+> 🏆 **Golden Rule:** **JavaScript objects inherit from other objects.** Write classes in everyday code, and understand prototypes to debug them.
