@@ -293,3 +293,137 @@ The parent's constructor runs **before** the child's fields are set. Don't call 
 > ⚠️ **Warning:** Prefer a small interface when there's no shared code to inherit.
 
 > 🏆 **Golden Rule:** **Use an abstract class when subclasses share code plus a required skeleton.** Use an interface when you only need the shape.
+
+
+
+
+
+
+## 📋 15. Interfaces
+
+### Introduction to Interfaces
+An **interface** names a **shape** that objects, functions, or classes must have. It exists **only at compile time** and disappears from the JavaScript.
+
+### Interface Declaration
+```ts
+interface User {
+  id: number;
+  name: string;
+}
+const u: User = { id: 1, name: "Sam" };
+```
+
+### Interface Properties
+```ts
+const bad: User = { id: 1 };
+// Error: Property 'name' is missing in type '{ id: number; }' but required in type 'User'.
+```
+
+### Optional Properties
+```ts
+interface User { id: number; email?: string }   // email: string | undefined
+```
+
+### Readonly Properties
+```ts
+interface Point { readonly x: number; readonly y: number }
+const p: Point = { x: 1, y: 2 };
+p.x = 5;   // Error: Cannot assign to 'x' because it is a read-only property.
+```
+
+### Interface Methods
+```ts
+interface Logger {
+  log(msg: string): void;               // method syntax
+  warn: (msg: string) => void;          // property syntax
+}
+```
+Both work. Under `strictFunctionTypes`, **property** syntax is checked more strictly than method syntax.
+
+### Function Interfaces
+```ts
+interface Add { (a: number, b: number): number }          // call signature
+const add: Add = (a, b) => a + b;
+
+interface Factory { new (name: string): User }             // construct signature
+```
+
+### Extending Interfaces
+```ts
+interface Animal { name: string }
+interface Dog extends Animal { breed: string }
+const d: Dog = { name: "Rex", breed: "Lab" };
+
+interface Bad extends Animal { name: number }
+// Error: Interface 'Bad' incorrectly extends interface 'Animal'. Types of property 'name' are incompatible.
+```
+
+### Multiple Interface Inheritance
+```ts
+interface Walker { walk(): void }
+interface Swimmer { swim(): void }
+interface Amphibian extends Walker, Swimmer {}
+
+interface A { x: string }
+interface B { x: number }
+interface C extends A, B {}
+// Error: Interface 'C' cannot simultaneously extend types 'A' and 'B'. Named property 'x' of types 'A' and 'B' are not identical.
+```
+
+### Implementing Interfaces in Classes
+```ts
+class Dog implements Animal {
+  constructor(public name: string) {}
+}
+```
+`implements` only **checks** the shape. It adds no code and doesn't change the class's types (topic 10).
+
+### Generic Interfaces
+```ts
+interface ApiResponse<T> { data: T; error?: string }
+const r: ApiResponse<User[]> = { data: [] };
+
+interface Repo<T extends { id: number }> {
+  find(id: number): T | undefined;
+  save(item: T): void;
+}
+```
+
+### Interface Index Signatures
+```ts
+interface Dictionary { [key: string]: number }
+interface Bad {
+  [key: string]: number;
+  name: string;
+  // Error: Property 'name' of type 'string' is not assignable to 'string' index type 'number'.
+}
+```
+Every named property must fit the index signature.
+
+### Interface vs Type Alias
+| | `interface` | `type` |
+|---|---|---|
+| Object shapes | ✅ | ✅ |
+| Extend | `extends` (clear errors) | `&` |
+| Merge by repeating the name | ✅ | ❌ |
+| Unions, tuples, primitives, mapped types | ❌ | ✅ |
+| Implemented by classes | ✅ | ✅ (if an object type) |
+
+Use `interface` for public object shapes and `type` for the rest.
+
+### Interface Declaration Merging
+```ts
+interface User { name: string }
+interface User { age: number }          // merged into one interface
+const u: User = { name: "Sam", age: 30 };
+
+interface Clash { x: string }
+interface Clash { x: number }
+// Error: Subsequent property declarations must have the same type. Property 'x' must be of type 'string', but here has type 'number'.
+```
+
+> ⚠️ **Warning:** Interfaces are **erased**. You can't check one with `instanceof`. Use a type guard (topic 3).
+
+> ⚠️ **Warning:** Accidental merging (two files declaring the same interface name) silently combines them.
+
+> 🏆 **Golden Rule:** **An interface is a contract.** Keep it small, and let classes and objects satisfy it.
