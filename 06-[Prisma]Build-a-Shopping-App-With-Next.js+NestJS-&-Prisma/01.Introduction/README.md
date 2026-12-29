@@ -143,3 +143,27 @@ export default function Home() {
 > ⚠️ **Warning:** The generated `globals.css` can clash with `CssBaseline`. Remove its import unless you need it (or you use Tailwind).
 
 > 🏆 **Golden Rule:** **Set up the cache provider and theme once, in the root layout.**
+
+
+
+
+
+
+## 🔐 3. Auth Routes Foundation
+
+This lays out the **routes and protection points**. It does **not** authenticate anyone yet.
+
+### Route Structure
+
+The register page follows the same shape, with `autoComplete="new-password"` and a link back to `/login`. The forms get their Server Actions in the next step.
+
+### Who Checks What
+| Layer | Check |
+|---|---|
+| `proxy.ts` | Quick redirect if the cookie is missing |
+| Pages, Server Actions, route handlers | The real check, next to the data |
+
+> ⚠️ **Warning:** Right now **any** cookie named `session` gets in. Add token verification before putting private data behind these routes.
+
+> 🏆 **Golden Rule:** **The proxy redirects; the server code next to your data authorizes.**
+
