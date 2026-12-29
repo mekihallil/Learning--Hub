@@ -45,3 +45,101 @@ import Link from "@/components/Link";   // "@/*" points to "./src/*"
 > ⚠️ **Warning:** A folder cannot hold both `page.tsx` and `route.ts` for the same URL.
 
 > 🏆 **Golden Rule:** **`app/` is for routing.** Keep reusable code in `components/` and `lib/`.
+
+
+
+
+
+## 🎨 2. Install Material UI in Next.js
+
+This setup is **Material UI v9** with the **Next.js 16 App Router**.
+
+### Create the Project
+```bash
+npx create-next-app@latest my-app --typescript --app --src-dir
+cd my-app
+```
+
+### Install the Packages
+```bash
+npm install @mui/material @emotion/react @emotion/styled
+npm install @mui/material-nextjs @emotion/cache
+npm install @mui/icons-material      # optional
+```
+| Package | Job |
+|---|---|
+| `@mui/material` | The components |
+| `@emotion/react`, `@emotion/styled` | Styling engine |
+| `@mui/material-nextjs` | Puts server-rendered CSS in the right place |
+
+### Create the Theme
+`src/theme.ts`
+```ts
+"use client";
+import { createTheme } from "@mui/material/styles";
+
+const theme = createTheme({ cssVariables: true });
+
+export default theme;
+```
+
+### Wrap the Root Layout
+`src/app/layout.tsx`
+```tsx
+import { AppRouterCacheProvider } from "@mui/material-nextjs/v16-appRouter";
+import { ThemeProvider } from "@mui/material/styles";
+import CssBaseline from "@mui/material/CssBaseline";
+import { Roboto } from "next/font/google";
+import theme from "@/theme";
+
+const roboto = Roboto({
+  weight: ["300", "400", "500", "700"],
+  subsets: ["latin"],
+  display: "swap",
+});
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <html lang="en" className={roboto.className}>
+      <body>
+        <AppRouterCacheProvider>
+          <ThemeProvider theme={theme}>
+            <CssBaseline />
+            {children}
+          </ThemeProvider>
+        </AppRouterCacheProvider>
+      </body>
+    </html>
+  );
+}
+```
+
+### Link Wrapper
+Passing `next/link` to a `component` prop from a Server Component throws an error. Wrap it once:
+
+`src/components/Link.tsx`
+```tsx
+"use client";
+import Link from "next/link";
+
+export default Link;
+```
+
+### Test It
+`src/app/page.tsx`
+```tsx
+import Button from "@mui/material/Button";
+import Link from "@/components/Link";
+
+export default function Home() {
+  return (
+    <Button component={Link} href="/login" variant="contained">
+      Log in
+    </Button>
+  );
+}
+```
+
+> ⚠️ **Warning:** The generated `globals.css` can clash with `CssBaseline`. Remove its import unless you need it (or you use Tailwind).
+
+> 🏆 **Golden Rule:** **Set up the cache provider and theme once, in the root layout.**
