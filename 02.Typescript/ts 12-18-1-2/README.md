@@ -694,3 +694,337 @@ A `class` is **syntax sugar** over constructor functions and prototypes.
 > ⚠️ **Warning:** Properties found through `for...in` include **inherited** enumerable ones. Use `Object.keys` or `Object.hasOwn`.
 
 > 🏆 **Golden Rule:** **JavaScript objects inherit from other objects.** Write classes in everyday code, and understand prototypes to debug them.
+
+
+
+
+
+## 🎀 18. Decorators
+
+### Introduction to Decorators
+A **decorator** is a function you attach with `@name` to a **class or a class member**. It can **observe or replace** what it's attached to, so you can add behavior (logging, validation, caching) **without rewriting the code**.
+```ts
+class Greeter {
+  @logged
+  greet(who: string) { return `Hi ${who}`; }
+}
+```
+
+### What Are Decorators?
+A decorator is just a function that receives the thing being decorated plus a **context** object, and optionally returns a **replacement**.
+| It can | Example |
+|---|---|
+| **Wrap** a method | Log every call |
+| **Replace** a class | Return a subclass with extras |
+| **Record** information | Remember which fields are required |
+| **Run setup** per instance | Bind `this` |
+
+> Analogy: **gift wrap**. The gift (your method) is unchanged inside, but the wrapping adds something around it.
+
+### Decorator Syntax (`@`)
+```ts
+@sealed                        // class decorator
+class Account {
+  @readonlyField name = "x";   // field decorator
+  @logged deposit() {}         // method decorator
+  @clamp(0, 10) accessor level = 5;   // factory call on an auto-accessor
+}
+```
+| Form | Meaning |
+|---|---|
+| `@name` | Use the function `name` as the decorator |
+| `@name(args)` | Call `name(args)` first, and use what it returns (a **factory**) |
+| `@a @b` or on separate lines | Stack several decorators |
+
+Decorators go **before** the declaration, and for exported classes, before `export` (`@sealed export class A {}`).
+
+### Legacy Decorators
+The **older** design (TypeScript's original, based on an early proposal).
+```json
+{ "compilerOptions": { "experimentalDecorators": true, "emitDecoratorMetadata": true } }
+```
+```ts
+// Legacy method decorator: (target, key, descriptor)
+function logged(target: Object, key: string | symbol, descriptor: PropertyDescriptor) {
+  const original = descriptor.value;
+  descriptor.value = function (...args: any[]) {
+    console.log(`Calling ${String(key)}`);
+    return original.apply(this, args);
+  };
+}
+```
+It supports **parameter decorators** and `emitDecoratorMetadata` (with the `reflect-metadata` package). Many older libraries need it.
+
+### Standard Decorators
+The **ECMAScript** design, supported by TypeScript 5.0 and later with **no flag**. Every decorator is `(value, context)`:
+```ts
+function logged(value: Function, context: ClassMethodDecoratorContext) { /* ... */ }
+```
+| | Legacy | Standard |
+|---|---|---|
+| Enable with | `experimentalDecorators` | Nothing (leave the flag off) |
+| Signature | `(target, key, descriptor)` | `(value, context)` |
+| Parameter decorators | ✅ | ❌ |
+| `emitDecoratorMetadata` | ✅ | ❌ (use `context.metadata`) |
+| Field decorators | Observe only | Can change the **initial value** |
+| `accessor` keyword | ❌ | ✅ |
+
+`context` tells you `kind` (`"class"`, `"method"`, `"field"`, `"getter"`, `"setter"`, `"accessor"`), `name`, `static`, `private`, and gives `addInitializer` and `metadata`.
+
+### Class Decorators
+```ts
+function sealed(value: Function, context: ClassDecoratorContext) {
+  Object.seal(value);
+  Object.seal(value.prototype);
+}
+
+@sealed
+class Bug {}
+```
+A class decorator may **return a replacement class**:
+```ts
+function withId<T extends new (...args: any[]) => object>(Base: T, _ctx: ClassDecoratorContext) {
+  return class extends Base { id = crypto.randomUUID(); };
+}
+@withId
+class User {}
+new User().id;   // Error: Property 'id' does not exist on type 'User'. (works at run time)
+```
+> ⚠️ Decorators change the **run-time** class but **not the type** TypeScript sees.
+
+### Method Decorators
+```ts
+function logged<This, Args extends any[], Return>(
+  target: (this: This, ...args: Args) => Return,
+  context: ClassMethodDecoratorContext<This, (this: This, ...args: Args) => Return>
+) {
+  const name = String(context.name);
+  return function (this: This, ...args: Args): Return {
+    console.log(`Calling ${name}`);
+    const result = target.call(this, ...args);
+    console.log(`Finished ${name}`);
+    return result;
+  };
+}
+
+class Greeter {
+  @logged greet(who: string) { return `Hi ${who}`; }
+}
+new Greeter().greet("Sam");
+```
+**Output:**
+```
+Calling greet
+Finished greet
+```
+The generics keep the method's parameter and return types intact.
+
+**Fix a lost `this` (topic 9) with `addInitializer`:**
+```ts
+function bound(_: unknown, context: ClassMethodDecoratorContext) {
+  const name = context.name;
+  context.addInitializer(function (this: any) {
+    this[name] = this[name].bind(this);       // runs once per instance
+  });
+}
+class Btn { label = "OK"; @bound click() { return this.label; } }
+const { click } = new Btn();
+click();   // "OK" (this survived being detached)
+```
+
+### Property Decorators
+In standard decorators, a **field** decorator can return an **initializer** that changes the starting value:
+```ts
+function upper(_: undefined, context: ClassFieldDecoratorContext) {
+  return function (this: unknown, initial: string) { return initial.toUpperCase(); };
+}
+class User { @upper name = "sam"; }
+new User().name;       // "SAM"
+```
+> ⚠️ It sees **only the initial value**. Later assignments (`user.name = "x"`) aren't intercepted. Use an accessor for that.
+
+### Accessor Decorators
+They apply to **getters, setters, or auto-accessors** (`accessor` creates a hidden field with a getter and setter):
+```ts
+function clamp(min: number, max: number) {
+  return function <This>(
+    target: ClassAccessorDecoratorTarget<This, number>,
+    _context: ClassAccessorDecoratorContext<This, number>
+  ): ClassAccessorDecoratorResult<This, number> {
+    return {
+      set(this: This, value: number) {
+        target.set.call(this, Math.min(max, Math.max(min, value)));
+      },
+    };
+  };
+}
+
+class Volume { @clamp(0, 10) accessor level = 5; }
+const v = new Volume();
+v.level = 99;
+v.level;        // 10
+```
+Plain `get x()` and `set x(v)` members can be decorated too, with `ClassGetterDecoratorContext` and `ClassSetterDecoratorContext`. You can't put decorators on **both** halves of one accessor pair.
+
+### Parameter Decorators
+**Legacy only.** Standard decorators have **no** parameter decorators.
+```ts
+// legacy: needs "experimentalDecorators": true
+function Inject(token: string) {
+  return function (target: Object, key: string | symbol | undefined, index: number) {
+    console.log(`Inject ${token} at parameter ${index}`);
+  };
+}
+class Service { constructor(@Inject("DB") private db: unknown) {} }
+```
+In standard mode, the same code errors (for example, "Decorators are not valid here"). **Alternatives:** decorate the class or method and describe the parameters there, or register dependencies explicitly.
+
+### Decorator Factories
+A function that **returns** a decorator, so it can take arguments:
+```ts
+function log(level: string) {
+  return function <This, Args extends any[], Return>(
+    target: (this: This, ...args: Args) => Return,
+    context: ClassMethodDecoratorContext<This, (this: This, ...args: Args) => Return>
+  ) {
+    return function (this: This, ...args: Args): Return {
+      console.log(`[${level}] ${String(context.name)}(${args.join(", ")})`);
+      return target.call(this, ...args);
+    };
+  };
+}
+class Calc { @log("INFO") add(a: number, b: number) { return a + b; } }
+new Calc().add(2, 3);
+```
+**Output:**
+```
+[INFO] add(2, 3)
+```
+(`add` returns `5`.)
+
+### Multiple Decorators
+```ts
+function tag(name: string) {
+  console.log(`evaluate ${name}`);
+  return function (target: Function, context: ClassMethodDecoratorContext) {
+    console.log(`apply ${name}`);
+  };
+}
+class A {
+  @tag("first")
+  @tag("second")
+  m() {}
+}
+```
+**Output (when the class is defined):**
+```
+evaluate first
+evaluate second
+apply second
+apply first
+```
+Factories are **evaluated top to bottom**, then the decorators are **applied bottom to top**, like `first(second(m))`.
+
+### Decorator Execution Order
+```ts
+function t(name: string) {
+  console.log(`evaluate ${name}`);
+  return (_value: any, _context: any) => { console.log(`apply ${name}`); };
+}
+@t("class")
+class B {
+  @t("method") m() {}
+}
+```
+**Output (standard decorators):**
+```
+evaluate class
+evaluate method
+apply method
+apply class
+```
+| Rule | Detail |
+|---|---|
+| Decorator **expressions** are evaluated | In **document order**, top to bottom |
+| **Member** decorators are applied | Before the class decorator |
+| The **class** decorator is applied | **Last** |
+| Stacked decorators on one target | **Bottom to top** |
+| A **field** initializer returned by a decorator | Runs **per instance**, when `new` is called |
+Legacy decorators order things differently (parameter decorators, then member decorators, then the class), so run a trace like this in **your** mode rather than assuming.
+
+### Decorators with Classes
+They work on classes and their members only (not on standalone functions or object literals). One class can mix them all:
+```ts
+@sealed
+class Account {
+  @upper owner = "sam";
+  @clamp(0, 100) accessor discount = 10;
+  @logged deposit(n: number) { return n; }
+}
+```
+Decorators also work on `static` members and `#private` members (`context.static` and `context.private` tell you which).
+
+### Decorators with Metadata
+**Standard** decorators share a `context.metadata` object, which becomes `Class[Symbol.metadata]` (TypeScript 5.2 and later). It needs a `Symbol.metadata` polyfill in runtimes that lack it:
+```ts
+(Symbol as any).metadata ??= Symbol("Symbol.metadata");
+
+function required(_: undefined, context: ClassFieldDecoratorContext) {
+  const list = (context.metadata.required ??= []) as string[];
+  list.push(String(context.name));
+}
+
+class Form {
+  @required email = "";
+  @required name = "";
+}
+console.log(Form[Symbol.metadata]?.required);
+```
+**Output:**
+```
+[ 'email', 'name' ]
+```
+Legacy metadata used `reflect-metadata` and `emitDecoratorMetadata` (automatic `design:type` info). **Standard decorators don't provide that**, so you record what you need yourself, as above.
+
+### Practical Applications of Decorators
+| Use | Decorator idea |
+|---|---|
+| **Logging and timing** | `@logged`, `@timed` |
+| **Caching** | `@memoize` |
+| **Validation** | `@required`, `@min(1)` (using metadata) |
+| **Permissions** | `@requiresRole("admin")` |
+| **Binding `this`** | `@bound` |
+| **Deprecation warnings** | `@deprecated("use y")` |
+| **Frameworks** | Routes, entities, components, dependency injection (check which mode they need) |
+
+**A memoizing example:**
+```ts
+function memoize<This, Arg, Return>(
+  target: (this: This, arg: Arg) => Return,
+  _context: ClassMethodDecoratorContext<This, (this: This, arg: Arg) => Return>
+) {
+  const cache = new Map<Arg, Return>();
+  return function (this: This, arg: Arg): Return {
+    if (!cache.has(arg)) cache.set(arg, target.call(this, arg));
+    return cache.get(arg)!;
+  };
+}
+
+class Calc { @memoize square(n: number) { console.log("computing"); return n * n; } }
+const c = new Calc();
+console.log(c.square(4), c.square(4));
+```
+**Output:**
+```
+computing
+16 16
+```
+It computed **once** and reused the answer.
+
+> ⚠️ **Warning:** The `cache` above lives **per decorated method, not per instance**, so every `Calc` object shares it. Create per-instance state with `addInitializer` when that matters.
+
+> ⚠️ **Warning:** Decorators can hide behavior. Keep them small, and name them clearly so readers know what they change.
+
+> ⚠️ **Warning:** **Don't mix modes.** Code written for legacy decorators won't compile or behave the same under standard ones. Pick one per project, based on your framework.
+
+> 🏆 **Golden Rule:** **A decorator is a function that wraps or records.** Use standard decorators in new code, use factories for options, and remember the type you see doesn't change.
