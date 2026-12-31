@@ -324,3 +324,154 @@ type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]>
 > ⚠️ **Warning:** `DeepPartial` as written also recurses into arrays and functions. Add extra branches if that matters.
 
 > 🏆 **Golden Rule:** **`[K in keyof T]` copies a shape, and the modifiers (`?`, `-?`, `readonly`, `-readonly`) and `as` change it.** Check the built-ins first, because one probably does what you need.
+
+
+
+
+
+
+## 🔀 21. Conditional Types
+
+### Introduction to Conditional Types
+A conditional type is an **`if` at the type level**: it picks a type based on another type.
+```ts
+type IsString<T> = T extends string ? true : false;
+type A = IsString<"hi">;   // true
+type B = IsString<42>;     // false
+```
+
+### Conditional Type Syntax
+```
+T extends U ? TrueType : FalseType
+```
+It reads as "if `T` is assignable to `U`, use `TrueType`, otherwise `FalseType`."
+
+### The `extends` Keyword
+Here `extends` means **"is assignable to,"** not class inheritance.
+```ts
+type A = "a" extends string ? 1 : 2;          // 1 ("a" is a subtype of string)
+type B = string extends "a" ? 1 : 2;          // 2
+type C = { id: number; name: string } extends { id: number } ? 1 : 2;   // 1 (more properties still fits)
+```
+
+### Nested Conditional Types
+```ts
+type TypeName<T> =
+  T extends string ? "string" :
+  T extends number ? "number" :
+  T extends boolean ? "boolean" :
+  T extends undefined ? "undefined" :
+  "object";
+
+type N = TypeName<number>;   // "number"
+```
+Chain them like `else if`. Deep chains get hard to read, so split them into named helpers.
+
+### Distributive Conditional Types
+When `T` is a **bare type parameter** and you pass a **union**, the condition runs **once per member**:
+```ts
+type ToArray<T> = T extends any ? T[] : never;
+type R = ToArray<string | number>;           // string[] | number[]
+
+type NoDist<T> = [T] extends [any] ? T[] : never;   // wrapped in a tuple: no distribution
+type R2 = NoDist<string | number>;           // (string | number)[]
+```
+**The `never` gotcha:**
+```ts
+type X = IsString<never>;                     // never (an empty union distributes to nothing)
+type IsNever<T> = [T] extends [never] ? true : false;
+type Y = IsNever<never>;                      // true
+```
+`Exclude` and `Extract` rely on distribution:
+```ts
+type Exclude<T, U> = T extends U ? never : T;
+type Extract<T, U> = T extends U ? T : never;
+```
+
+### The `infer` Keyword
+`infer X` **captures** a piece of a type inside the `extends` check:
+```ts
+type Unwrap<T> = T extends Promise<infer U> ? U : T;
+type A = Unwrap<Promise<string>>;   // string
+type B = Unwrap<number>;            // number
+
+type FirstChar<S> = S extends `${infer F}${string}` ? F : never;
+type C = FirstChar<"hello">;        // "h"
+```
+`infer` only works in the **`extends` clause** of a conditional type.
+
+### Inferring Function Return Types
+```ts
+type MyReturnType<T> = T extends (...args: any[]) => infer R ? R : never;
+type MyParameters<T> = T extends (...args: infer P) => any ? P : never;
+
+function makeUser(id: number, name: string) { return { id, name }; }
+type U = MyReturnType<typeof makeUser>;     // { id: number; name: string }
+type P = MyParameters<typeof makeUser>;     // [id: number, name: string]
+
+type Bad = ReturnType<string>;   // Error: Type 'string' does not satisfy the constraint '(...args: any) => any'.
+```
+The built-ins `ReturnType`, `Parameters`, and `Awaited` are exactly this.
+
+### Inferring Array Element Types
+```ts
+type ElementType<T> = T extends readonly (infer U)[] ? U : never;
+type A = ElementType<string[]>;              // string
+type B = ElementType<[number, boolean]>;     // number | boolean
+
+type First<T extends any[]> = T extends [infer H, ...any[]] ? H : never;
+type C = First<[1, 2, 3]>;                   // 1
+
+type Awaited2<T> = T extends Promise<infer U> ? Awaited2<U> : T;   // unwrap nested promises
+```
+For a plain array, `T[number]` does the same job more simply.
+
+### Conditional Types with Generics
+Inside a generic function the condition stays **unresolved**, so TypeScript can't check your return:
+```ts
+function wrap<T>(x: T): T extends string ? number : boolean {
+  return (typeof x === "string" ? 1 : false) as any;   // a cast is needed
+}
+const a = wrap("hi");   // number
+const b = wrap(5);      // boolean
+```
+`infer ... extends` (TypeScript 4.7 and later) adds a constraint to what's captured:
+```ts
+type FirstString<T> = T extends [infer S extends string, ...unknown[]] ? S : never;
+type F = FirstString<["a", 1]>;   // "a"
+```
+**Often simpler:** overloads (topic 8) give callers precise types without casting inside the body.
+
+### Practical Conditional Types
+```ts
+// 1. Remove null and undefined
+type MyNonNullable<T> = T extends null | undefined ? never : T;
+
+// 2. Keys whose values are functions
+type FunctionKeys<T> = { [K in keyof T]: T[K] extends (...a: any[]) => any ? K : never }[keyof T];
+
+// 3. API result: a list gives items, anything else gives the item itself
+type Item<T> = T extends readonly (infer U)[] ? U : T;
+
+// 4. Make some properties optional, depending on a rule
+type Flatten<T> = T extends any[] ? T[number] : T;
+
+type Q = Flatten<string[]>;     // string
+type W = Flatten<number>;       // number
+```
+| Built-in | Idea |
+|---|---|
+| `Exclude<T, U>` | Remove union members |
+| `Extract<T, U>` | Keep union members |
+| `NonNullable<T>` | Remove `null` and `undefined` |
+| `ReturnType<F>` | Infer a return type |
+| `Parameters<F>` | Infer a parameter tuple |
+| `Awaited<T>` | Unwrap promises |
+
+> ⚠️ **Warning:** Conditional types run **only on types**. At run time, nothing checks them.
+
+> ⚠️ **Warning:** Distribution surprises people. Wrap in `[T]` to turn it off.
+
+> ⚠️ **Warning:** Very deep conditional types can hit the compiler's recursion limit and slow editors. Prefer a built-in or a simpler design.
+
+> 🏆 **Golden Rule:** **`T extends U ? X : Y` decides by assignability, `infer` captures parts, and unions distribute unless you wrap them.**
