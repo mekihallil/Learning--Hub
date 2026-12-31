@@ -210,3 +210,117 @@ type Size = "small" | "large" | (string & {});   // suggests the two, accepts an
 > ⚠️ **Warning:** Complex types can slow the compiler. Keep recursion shallow and readable.
 
 > 🏆 **Golden Rule:** **Narrow with checks, tag your unions, and let `never` prove every case is handled.**
+
+
+
+
+
+
+
+## 🗺️ 20. Mapped Types
+
+### Introduction to Mapped Types
+A **mapped type** builds a new object type by **looping over keys**.
+```ts
+type Flags = { [K in "a" | "b"]: boolean };   // { a: boolean; b: boolean }
+```
+> Analogy: a **stamp**. It prints the same rule on every key.
+
+### Mapping over Properties
+```ts
+type Copy<T> = { [K in keyof T]: T[K] };
+type User = { id: number; name: string };
+type U = Copy<User>;                           // { id: number; name: string }
+
+type Strings<T> = { [K in keyof T]: string };  // every value becomes string
+```
+`K` takes each key in turn, and `T[K]` is that key's type.
+
+### Optional Properties
+```ts
+type MyPartial<T> = { [K in keyof T]?: T[K] };
+type P = MyPartial<User>;                      // { id?: number; name?: string }
+```
+This is exactly the built-in `Partial<T>`.
+
+### Readonly Properties
+```ts
+type MyReadonly<T> = { readonly [K in keyof T]: T[K] };
+const u: MyReadonly<User> = { id: 1, name: "Sam" };
+u.id = 2;   // Error: Cannot assign to 'id' because it is a read-only property.
+```
+
+### Removing Readonly
+```ts
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+type M = Mutable<{ readonly id: number }>;     // { id: number }
+```
+`-readonly` **removes** the modifier, and `+readonly` is the same as `readonly`.
+
+### Removing Optional Modifiers
+```ts
+type MyRequired<T> = { [K in keyof T]-?: T[K] };
+type R = MyRequired<{ id?: number; name?: string }>;   // { id: number; name: string }
+```
+`-?` also removes `undefined` that came from the `?`.
+
+### Key Remapping
+Rename or filter keys with **`as`**:
+```ts
+type Getters<T> = {
+  [K in keyof T as `get${Capitalize<string & K>}`]: () => T[K];
+};
+type G = Getters<{ name: string; age: number }>;
+// { getName: () => string; getAge: () => number }
+
+type OmitId<T> = { [K in keyof T as Exclude<K, "id">]: T[K] };      // drop a key
+type NoFunctions<T> = { [K in keyof T as T[K] extends Function ? never : K]: T[K] };
+```
+Mapping a key to **`never`** removes it.
+
+### Mapping with `keyof`
+```ts
+type Pick2<T, K extends keyof T> = { [P in K]: T[P] };
+type Name = Pick2<User, "name">;               // { name: string }
+
+type Rec<K extends string | number | symbol, V> = { [P in K]: V };
+type Scores = Rec<"sam" | "ana", number>;       // { sam: number; ana: number }
+```
+Looping over `keyof T` **preserves** the original `readonly` and `?` modifiers (a "homomorphic" mapped type). Looping over a plain union does not.
+
+### Conditional Mapped Types
+```ts
+type Nullable<T> = { [K in keyof T]: T[K] | null };
+
+type StringKeys<T> = { [K in keyof T]: T[K] extends string ? K : never }[keyof T];
+type SK = StringKeys<{ id: number; name: string; email: string }>;   // "name" | "email"
+
+type PickByType<T, V> = { [K in keyof T as T[K] extends V ? K : never]: T[K] };
+type OnlyStrings = PickByType<{ id: number; name: string }, string>;   // { name: string }
+```
+
+### Practical Mapped Type Examples
+```ts
+// Form errors: one optional message per field
+type FormErrors<T> = { [K in keyof T]?: string };
+
+// Event handlers: onNameChange, onAgeChange
+type Handlers<T> = { [K in keyof T as `on${Capitalize<string & K>}Change`]: (v: T[K]) => void };
+
+// Deep partial
+type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K] };
+```
+| Built-in | Same as |
+|---|---|
+| `Partial<T>` | `{ [K in keyof T]?: T[K] }` |
+| `Required<T>` | `{ [K in keyof T]-?: T[K] }` |
+| `Readonly<T>` | `{ readonly [K in keyof T]: T[K] }` |
+| `Pick<T, K>` | `{ [P in K]: T[P] }` |
+| `Omit<T, K>` | `Pick<T, Exclude<keyof T, K>>` |
+| `Record<K, V>` | `{ [P in K]: V }` |
+
+> ⚠️ **Warning:** Mapped types work on **types**, not values, and they disappear at run time.
+
+> ⚠️ **Warning:** `DeepPartial` as written also recurses into arrays and functions. Add extra branches if that matters.
+
+> 🏆 **Golden Rule:** **`[K in keyof T]` copies a shape, and the modifiers (`?`, `-?`, `readonly`, `-readonly`) and `as` change it.** Check the built-ins first, because one probably does what you need.
