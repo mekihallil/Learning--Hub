@@ -1028,3 +1028,8 @@ It computed **once** and reused the answer.
 > ⚠️ **Warning:** **Don't mix modes.** Code written for legacy decorators won't compile or behave the same under standard ones. Pick one per project, based on your framework.
 
 > 🏆 **Golden Rule:** **A decorator is a function that wraps or records.** Use standard decorators in new code, use factories for options, and remember the type you see doesn't change.
+
+
+
+
+
