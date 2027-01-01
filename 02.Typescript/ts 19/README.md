@@ -803,3 +803,217 @@ const n: number = legacy();
 > ⚠️ **Warning:** Prefer `@ts-expect-error` to `@ts-ignore`, because it tells you when the comment is no longer needed.
 
 > 🏆 **Golden Rule:** **`tsc --noEmit` is your safety net.** Let any fast tool run the code, and let `tsc` decide whether it's correct.
+
+
+
+
+
+
+
+
+
+## 📄 24. TypeScript Configuration (tsconfig)
+
+> **Version note:** TypeScript **6.0** changed many defaults and deprecated old options (which **TypeScript 7** removes). Tutorials from before 2026 may not match.
+> | Setting | Before 6.0 | TypeScript 6.0 |
+> |---|---|---|
+> | `strict` | off | **on** |
+> | `target` | `es5` (old default) | `es2025` |
+> | `module` | `commonjs` | `esnext` |
+> | `moduleResolution` | `node10` | `bundler` (derived from `module`) |
+> | `rootDir` | Inferred from your files | The **folder of `tsconfig.json`** |
+> | `types` | Every `@types/*` package | **None**: list them yourself |
+> | `baseUrl`, `target: es5`, `moduleResolution: node10` | Normal | **Deprecated** |
+> The safe habit: **set the important options explicitly**, so your build doesn't depend on a version's defaults.
+
+### Creating `tsconfig.json`
+```bash
+npx tsc --init
+```
+It writes a starter file. Check what it contains in your version.
+```json
+{
+  "compilerOptions": { },
+  "include": ["src"],
+  "exclude": ["node_modules", "dist"]
+}
+```
+| Top-level key | Does |
+|---|---|
+| `compilerOptions` | All compiler settings |
+| `include`, `exclude`, `files` | Which files belong to the project |
+| `extends` | Inherit from another config |
+| `references` | Link to other projects (below) |
+The file allows **comments and trailing commas**.
+```json
+{ "extends": "./tsconfig.base.json" }
+```
+
+### A good starting point for Node
+```json
+{
+  "compilerOptions": {
+    "target": "es2022",
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "rootDir": "src",
+    "outDir": "dist",
+    "strict": true,
+    "types": ["node"],
+    "skipLibCheck": true,
+    "sourceMap": true,
+    "declaration": true
+  },
+  "include": ["src"]
+}
+```
+`"types": ["node"]` needs `npm i -D @types/node`. Without it on TypeScript 6, code using `process` fails with `Cannot find name 'process'. Do you need to install type definitions for node?`.
+
+### Compiler Options
+They go inside `compilerOptions`. `npx tsc --showConfig` prints the **effective** result, including defaults. The most used ones are below.
+
+### Target
+```json
+"target": "es2022"
+```
+Which JavaScript version is emitted (topic 23). Choose what your **runtime supports**: Node 20 or newer supports `es2022`.
+
+### Module
+```json
+"module": "nodenext"
+```
+`nodenext` for Node, `esnext` for bundlers, `commonjs` only if you truly need CommonJS output.
+
+### Module Resolution
+How `import "./x"` and `import "pkg"` are **found**.
+| Value | Use for |
+|---|---|
+| `nodenext` | **Node.js**. Relative ESM imports need **file extensions** |
+| `bundler` | Vite, webpack, esbuild. Extensionless imports are fine |
+| `node10`, `classic` | Deprecated |
+```ts
+import { x } from "./util";
+// Error (nodenext + ESM): Relative import paths need explicit file extensions in ECMAScript imports when '--moduleResolution' is 'node16' or 'nodenext'. Did you mean './util.js'?
+import { x } from "./util.js";   // write .js even though the file is util.ts
+```
+
+### Root Directory
+```json
+"rootDir": "src"
+```
+The folder that holds your source. It decides the **output layout**. On TypeScript 6, leaving it out makes `src/index.ts` compile to `dist/src/index.js` (an extra `src` folder), because it now defaults to the tsconfig's folder. Set it explicitly.
+```
+Error: File '.../other/a.ts' is not under 'rootDir' '.../src'. 'rootDir' is expected to contain all source files.
+```
+
+### Output Directory
+```json
+"outDir": "dist"
+```
+Where compiled files go. Keep it **out of Git** (`.gitignore`) and out of `include`.
+
+### Include
+```json
+"include": ["src/**/*", "types/**/*.d.ts"]
+```
+| Pattern | Matches |
+|---|---|
+| `*` | Any file name part |
+| `?` | One character |
+| `**/` | Any folders, any depth |
+With no `include`, it takes everything under the config's folder.
+
+### Exclude
+```json
+"exclude": ["node_modules", "dist", "**/*.test.ts"]
+```
+It **only filters `include`**. A file that is excluded but **imported** by an included file is still compiled. The defaults already skip `node_modules` and your `outDir`.
+
+### Strict Mode
+```json
+"strict": true
+```
+Turns on the family from topic 23. You can turn one off: `"strict": true, "strictPropertyInitialization": false`. Extra checks worth adding: `noUncheckedIndexedAccess`, `noImplicitOverride`, `exactOptionalPropertyTypes`.
+
+### No Implicit Any
+```ts
+function double(x) { return x * 2; }
+// Error: Parameter 'x' implicitly has an 'any' type.
+function ok(x: number) { return x * 2; }
+```
+
+### Strict Null Checks
+```ts
+const link = document.querySelector("a");
+link.href;     // Error: 'link' is possibly 'null'.
+link?.href;    // OK
+```
+Without this flag, `null` and `undefined` silently belong to **every** type, and that's the source of many "cannot read properties of null" crashes.
+
+### Source Maps
+```json
+"sourceMap": true
+```
+Run with `node --enable-source-maps` to get `.ts` lines in stack traces (topic 23).
+
+### Declaration Generation
+```json
+"declaration": true,
+"declarationMap": true
+```
+Emits `.d.ts` files next to the JavaScript. Required for libraries, and implied by `composite`.
+
+### Path Aliases
+```json
+"paths": { "@/*": ["./src/*"] }
+```
+```ts
+import { db } from "@/lib/db";      // instead of "../../../lib/db"
+```
+The paths are **relative to the tsconfig**. `baseUrl` is **deprecated** in TypeScript 6, so don't add it.
+> ⚠️ `paths` affects **type checking only**. The emitted JavaScript keeps `"@/lib/db"`, so Node can't find it. Make the runtime understand it: a bundler alias, `tsx` (reads your tsconfig paths), a path-rewriting tool, or Node subpath imports (`"imports"` in `package.json`, with `#/` prefixes supported by TypeScript 6).
+
+### Project References
+Split a big codebase into **smaller projects** that build in order and incrementally.
+```
+repo/
+├── tsconfig.json          (root: references both)
+├── packages/core/tsconfig.json
+└── packages/app/tsconfig.json
+```
+`packages/core/tsconfig.json`:
+```json
+{
+  "compilerOptions": { "composite": true, "outDir": "dist", "rootDir": "src" },
+  "include": ["src"]
+}
+```
+`packages/app/tsconfig.json`:
+```json
+{
+  "compilerOptions": { "composite": true, "outDir": "dist", "rootDir": "src" },
+  "references": [{ "path": "../core" }],
+  "include": ["src"]
+}
+```
+Root `tsconfig.json`:
+```json
+{ "files": [], "references": [{ "path": "packages/core" }, { "path": "packages/app" }] }
+```
+```bash
+npx tsc -b            # build in dependency order, skip what's up to date
+npx tsc -b --watch
+npx tsc -b --clean
+```
+| `composite: true` means | |
+|---|---|
+| `declaration` is on | Other projects read the `.d.ts` files |
+| All files must be matched by `include` | Otherwise a build error |
+| Incremental builds | A `.tsbuildinfo` file remembers what's done |
+A missing `composite` in a referenced project gives: `Referenced project '.../core' must have setting "composite": true.`
+
+> ⚠️ **Warning:** Don't copy a `tsconfig.json` from an old tutorial without reading it. Deprecated options (`baseUrl`, `target: es5`, `node10`) stop working in TypeScript 7.
+
+> ⚠️ **Warning:** Use `npx tsc --showConfig` when a setting seems to be ignored. An `extends` chain may be overriding it.
+
+> 🏆 **Golden Rule:** **Set `target`, `module`, `moduleResolution`, `rootDir`, `outDir`, `strict`, and `types` explicitly.** Then your project behaves the same on any TypeScript version.
