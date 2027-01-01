@@ -636,3 +636,170 @@ type Handler = `on${Capitalize<"click" | "hover">}`;   // "onClick" | "onHover"
 > ⚠️ **Warning:** `Partial`, `Readonly`, and `Required` are **shallow**. Write a recursive version for nested objects (topic 20).
 
 > 🏆 **Golden Rule:** **Derive types from one source of truth** (`Omit<User, "id">` for a create form) so they can never drift apart.
+
+
+
+
+
+
+
+## ⚙️ 23. TypeScript Compiler
+
+### TypeScript Compiler (`tsc`)
+`tsc` reads your `.ts` files, **checks** them, and **writes** `.js` (and optionally `.d.ts`) files.
+| Command | Does |
+|---|---|
+| `npx tsc` | Compile using `tsconfig.json` |
+| `npx tsc --noEmit` | Only check types |
+| `npx tsc --watch` | Re-run on every change |
+| `npx tsc --build` (`-b`) | Build project references (topic 24) |
+| `npx tsc --showConfig` | Print the final settings |
+| `npx tsc --listFiles` | Show every file it reads |
+| `npx tsc --version` | Show the installed version |
+
+### Compilation Process
+```
+.ts source → parse → bind → type-check → emit (.js, .d.ts, .map)
+```
+| Stage | Does |
+|---|---|
+| **Parse** | Turn text into a syntax tree |
+| **Bind** | Connect names to their declarations |
+| **Check** | Find type errors |
+| **Emit** | Remove types, rewrite newer syntax, write files |
+You can run just the check (`--noEmit`), or skip it and only transpile (below).
+
+### Type Checking
+```ts
+// src/index.ts
+const n: number = "a";
+```
+```bash
+npx tsc --noEmit
+```
+**Output:**
+```
+src/index.ts:1:7 - error TS2322: Type 'string' is not assignable to type 'number'.
+
+1 const n: number = "a";
+        ~
+
+Found 1 error in src/index.ts:1
+```
+The code `TS2322` is searchable. Checking is **separate** from running your program.
+
+### Transpilation
+**Transpiling** turns TypeScript into JavaScript **without checking types**. Types are erased and newer syntax may be rewritten for your `target`.
+| Tool | Type checks? | Speed |
+|---|---|---|
+| `tsc` | ✅ | Good |
+| esbuild, swc, Babel, `tsx`, Vite | ❌ | Very fast |
+| Node's type stripping | ❌ | Instant |
+The usual setup: a fast tool **builds and runs**, and `tsc --noEmit` **checks** in CI. The `isolatedModules` option makes `tsc` warn about code that a file-by-file transpiler can't handle.
+
+### Compiler Options
+Set them in `tsconfig.json` (topic 24) or on the command line (the command line wins):
+```bash
+npx tsc --target es2022 --strict --outDir dist
+```
+| Group | Examples |
+|---|---|
+| Output | `target`, `module`, `outDir`, `sourceMap`, `declaration` |
+| Checks | `strict`, `noImplicitAny`, `noUncheckedIndexedAccess` |
+| Modules | `moduleResolution`, `paths`, `esModuleInterop` |
+| Files | `include`, `exclude`, `rootDir` |
+Use `npx tsc --help --all` to list every option.
+
+### Target Configuration
+`target` chooses **which JavaScript version to emit**. Newer syntax is rewritten only if it's **newer than the target**.
+```ts
+const city = user?.address?.city ?? "unknown";
+```
+| `target` | Emitted code |
+|---|---|
+| `es2022` | Unchanged |
+| `es2019` | Rewritten into longer equivalent code (no `?.` or `??` in es2019) |
+`target` changes **syntax**, and the **library types** come from the `lib` option (for example `"lib": ["es2023"]`). In TypeScript 6, `es5` is deprecated.
+
+### Module Configuration
+`module` decides how `import` and `export` are emitted.
+```ts
+export const a = 1;
+```
+| `module` | Output |
+|---|---|
+| `esnext` or `es2022` | `export const a = 1;` (unchanged) |
+| `commonjs` | `exports.a = 1;` (with a few `__esModule` lines) |
+| `nodenext` | Follows your `package.json` (`"type": "module"` means ESM, otherwise CommonJS) |
+Match it to **where the code runs**: Node uses `nodenext`, and bundlers usually use `esnext` with `moduleResolution: bundler`.
+
+### Source Maps
+```bash
+npx tsc --sourceMap
+```
+Writes `index.js.map`, so stack traces and debuggers show your **`.ts`** lines.
+```bash
+node --enable-source-maps dist/index.js
+```
+| Option | Does |
+|---|---|
+| `sourceMap` | A separate `.js.map` file |
+| `inlineSourceMap` | Embeds the map in the `.js` |
+| `declarationMap` | Maps `.d.ts` back to `.ts`, so "Go to definition" lands in your source |
+
+### Declaration Files
+```bash
+npx tsc --declaration --emitDeclarationOnly --outDir types
+```
+Writes `.d.ts` files (types only), so other projects can consume your library with full types (topic 16). `emitDeclarationOnly` pairs well with a bundler that produces the JavaScript.
+
+### Watch Mode
+```bash
+npx tsc --watch
+```
+**Output:**
+```
+[10:30:00 AM] Starting compilation in watch mode...
+[10:30:02 AM] Found 0 errors. Watching for file changes.
+```
+It re-checks only what changed, which makes it fast. Use `tsc -b --watch` with project references.
+
+### No Emit
+```bash
+npx tsc --noEmit
+```
+Checks types but writes **nothing**. Use it when a bundler or runner does the building, and in CI as a type check gate.
+
+### Strict Mode
+`"strict": true` switches on a family of checks:
+| Flag | Catches |
+|---|---|
+| `noImplicitAny` | Variables and parameters that silently become `any` |
+| `strictNullChecks` | `null` and `undefined` used as values |
+| `strictFunctionTypes` | Unsafe function parameter compatibility |
+| `strictBindCallApply` | Wrong arguments to `bind`, `call`, `apply` |
+| `strictPropertyInitialization` | Class properties that are never set |
+| `noImplicitThis` | `this` of an unknown type |
+| `alwaysStrict` | Emits `"use strict"` |
+| `useUnknownInCatchVariables` | `catch (e)` is `unknown`, not `any` |
+| `strictBuiltinIteratorReturn` | Stricter built-in iterator return types |
+New projects should start strict. TypeScript 6 turns it on by default (topic 24).
+
+### Error Handling
+**Exit codes:** `0` means no errors, and a **non-zero** code means errors were found, which is what CI uses to fail a build.
+| Tool | Effect |
+|---|---|
+| `noEmitOnError: true` | Don't write JavaScript if there are errors |
+| `// @ts-expect-error` | Expect an error on the next line, and **complain if there isn't one** |
+| `// @ts-ignore` | Silently ignore the next line |
+| `// @ts-nocheck` | Skip a whole file |
+| `skipLibCheck: true` | Don't type-check `.d.ts` files in `node_modules` |
+```ts
+// @ts-expect-error  legacy API returns the wrong type
+const n: number = legacy();
+```
+> ⚠️ **Warning:** By default `tsc` **still emits JavaScript despite type errors**. Don't assume `dist/` is clean because it exists.
+
+> ⚠️ **Warning:** Prefer `@ts-expect-error` to `@ts-ignore`, because it tells you when the comment is no longer needed.
+
+> 🏆 **Golden Rule:** **`tsc --noEmit` is your safety net.** Let any fast tool run the code, and let `tsc` decide whether it's correct.
