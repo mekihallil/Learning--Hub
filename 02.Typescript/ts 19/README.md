@@ -475,3 +475,164 @@ type W = Flatten<number>;       // number
 > ⚠️ **Warning:** Very deep conditional types can hit the compiler's recursion limit and slow editors. Prefer a built-in or a simpler design.
 
 > 🏆 **Golden Rule:** **`T extends U ? X : Y` decides by assignability, `infer` captures parts, and unions distribute unless you wrap them.**
+
+
+
+
+
+
+## 🧰 22. Utility Types
+
+Built-in **generic types** that transform other types. Most are small mapped or conditional types (topics 20 and 21).
+
+The examples use:
+```ts
+type User = { id: number; name: string; email?: string };
+```
+
+### `Partial<T>`
+Every property becomes **optional**.
+```ts
+type P = Partial<User>;   // { id?: number; name?: string; email?: string }
+function update(id: number, changes: Partial<User>) {}
+```
+
+### `Required<T>`
+Every property becomes **required**.
+```ts
+type R = Required<User>;  // { id: number; name: string; email: string }
+```
+
+### `Readonly<T>`
+```ts
+const u: Readonly<User> = { id: 1, name: "Sam" };
+u.id = 2;   // Error: Cannot assign to 'id' because it is a read-only property.
+```
+It is **shallow**: nested objects stay mutable.
+
+### `Record<K, V>`
+```ts
+type Scores = Record<"sam" | "ana", number>;   // { sam: number; ana: number }
+const byId: Record<string, User> = {};
+const bad: Scores = { sam: 1 };
+// Error: Property 'ana' is missing in type '{ sam: number; }' but required in type 'Scores'.
+```
+
+### `Pick<T, K>`
+```ts
+type Card = Pick<User, "id" | "name">;   // { id: number; name: string }
+type X = Pick<User, "nope">;             // Error: Type '"nope"' does not satisfy the constraint 'keyof User'.
+```
+
+### `Omit<T, K>`
+```ts
+type NoEmail = Omit<User, "email">;      // { id: number; name: string }
+type Oops = Omit<User, "nope">;          // No error! It just returns User
+```
+`Omit` doesn't check that the key exists, so typos slip through.
+
+### `Exclude<T, U>`
+```ts
+type A = Exclude<"a" | "b" | "c", "a">;    // "b" | "c"
+```
+
+### `Extract<T, U>`
+```ts
+type B = Extract<string | number | (() => void), Function>;   // () => void
+```
+
+### `NonNullable<T>`
+```ts
+type C = NonNullable<string | null | undefined>;   // string
+```
+
+### `Parameters<F>`
+```ts
+function send(to: string, body: string, urgent?: boolean) {}
+type P = Parameters<typeof send>;   // [to: string, body: string, urgent?: boolean]
+```
+
+### `ConstructorParameters<C>`
+```ts
+class Point { constructor(public x: number, public y: number) {} }
+type CP = ConstructorParameters<typeof Point>;   // [x: number, y: number]
+```
+
+### `ReturnType<F>`
+```ts
+function makeUser() { return { id: 1, name: "Sam" }; }
+type U = ReturnType<typeof makeUser>;    // { id: number; name: string }
+```
+
+### `InstanceType<C>`
+```ts
+type I = InstanceType<typeof Point>;     // Point
+```
+
+### `Awaited<T>`
+```ts
+type A = Awaited<Promise<string>>;                 // string
+type B = Awaited<Promise<Promise<number>>>;        // number (unwraps nested)
+type C = Awaited<boolean | Promise<number>>;       // number | boolean
+type D = Awaited<ReturnType<typeof fetch>>;        // Response
+```
+
+### `ThisParameterType<F>`
+```ts
+function toHex(this: Number) { return this.toString(16); }
+type T = ThisParameterType<typeof toHex>;   // Number
+```
+It gives the declared `this` type (or `unknown` if none).
+
+### `OmitThisParameter<F>`
+```ts
+const fiveToHex: OmitThisParameter<typeof toHex> = toHex.bind(5);
+fiveToHex();   // "5"
+```
+It removes the `this` parameter, which is handy after `.bind`.
+
+### `ThisType<T>`
+A **marker** that sets `this` inside object-literal methods. It needs `noImplicitThis` (part of `strict`).
+```ts
+type Descriptor<D, M> = { data?: D; methods?: M & ThisType<D & M> };
+
+function makeObject<D, M>(desc: Descriptor<D, M>): D & M {
+  return { ...(desc.data ?? {}), ...(desc.methods ?? {}) } as D & M;
+}
+const obj = makeObject({
+  data: { x: 0, y: 0 },
+  methods: {
+    moveBy(dx: number, dy: number) { this.x += dx; this.y += dy; },   // this: { x; y } & methods
+  },
+});
+obj.moveBy(5, 5);
+```
+It adds **no** type by itself, it only changes what `this` means.
+
+### `Uppercase`, `Lowercase`, `Capitalize`, `Uncapitalize`
+String transforms, built into the compiler:
+```ts
+type U = Uppercase<"hello">;       // "HELLO"
+type L = Lowercase<"HELLO">;       // "hello"
+type C = Capitalize<"hello">;      // "Hello"
+type N = Uncapitalize<"Hello">;    // "hello"
+type Handler = `on${Capitalize<"click" | "hover">}`;   // "onClick" | "onHover"
+```
+
+### Choosing one
+| You want to... | Use |
+|---|---|
+| Make all fields optional or required | `Partial`, `Required` |
+| Freeze a shape | `Readonly` |
+| Build a map type | `Record` |
+| Keep or drop certain keys | `Pick`, `Omit` |
+| Filter a union | `Exclude`, `Extract`, `NonNullable` |
+| Get types from a function or class | `Parameters`, `ReturnType`, `ConstructorParameters`, `InstanceType` |
+| Unwrap promises | `Awaited` |
+| Change string literal casing | `Uppercase`, `Lowercase`, `Capitalize`, `Uncapitalize` |
+
+> ⚠️ **Warning:** They are all **type-level only** and vanish at run time.
+
+> ⚠️ **Warning:** `Partial`, `Readonly`, and `Required` are **shallow**. Write a recursive version for nested objects (topic 20).
+
+> 🏆 **Golden Rule:** **Derive types from one source of truth** (`Omit<User, "id">` for a create form) so they can never drift apart.
